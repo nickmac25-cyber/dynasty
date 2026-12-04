@@ -1,0 +1,262 @@
+export type Position = "QB" | "RB" | "WR" | "TE";
+export type AssetPos = Position | "PICK";
+
+export type WorkspaceId =
+  | "command"
+  | "trade-hub"
+  | "power"
+  | "capital"
+  | "mock-draft"
+  | "history";
+
+export type CommandTabId =
+  | "trade"
+  | "finder"
+  | "roster"
+  | "lineup"
+  | "draft"
+  | "audit"
+  | "ai";
+
+export interface SleeperUser {
+  user_id: string;
+  username: string;
+  display_name?: string;
+  avatar?: string | null;
+}
+
+export interface SleeperLeague {
+  league_id: string;
+  name: string;
+  season: string;
+  status?: string;
+  total_rosters: number;
+  roster_positions?: string[];
+  previous_league_id?: string | null;
+  scoring_settings?: Record<string, number>;
+  settings?: {
+    leg?: number;
+    playoff_week_start?: number;
+    playoff_teams?: number;
+    taxi_slots?: number;
+    taxi_years?: number;
+    draft_rounds?: number;
+    max_keepers?: number;
+    [key: string]: number | undefined;
+  };
+}
+
+export interface SleeperRoster {
+  roster_id: number;
+  owner_id: string | null;
+  players?: string[];
+  starters?: string[];
+  taxi?: string[];
+  reserve?: string[];
+  settings: {
+    wins?: number;
+    losses?: number;
+    ties?: number;
+    fpts?: number;
+    fpts_decimal?: number;
+    ppts?: number;
+    ppts_decimal?: number;
+    [key: string]: number | undefined;
+  };
+}
+
+export interface SleeperLeagueUser {
+  user_id: string;
+  display_name?: string;
+  avatar?: string | null;
+  metadata?: {
+    team_name?: string;
+    avatar?: string;
+  };
+}
+
+export interface TradedPick {
+  season: string;
+  round: number;
+  roster_id: number;
+  owner_id: number;
+  previous_owner_id?: number;
+}
+
+export interface SleeperDraft {
+  draft_id: string;
+  season: string;
+  type: string;
+  status: string;
+  slot_to_roster_id?: Record<string, number>;
+  settings?: {
+    rounds?: number;
+    teams?: number;
+  };
+}
+
+export interface SlimPlayer {
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  position: string;
+  team: string;
+  college: string;
+  age: number | null;
+  injury_status: string | null;
+  depth_chart_order: number | null;
+  years_exp: number | null;
+  news_updated: number | null;
+}
+
+export interface LeagueFormat {
+  numQbs: 1 | 2;
+  ppr: number;
+  teams: number;
+  tep: number;
+  bench: number;
+  starterSlots: string[];
+}
+
+export interface MarketItem {
+  sid: string;
+  name: string;
+  pos: AssetPos;
+  age: number | null;
+  team: string;
+  fc: number;
+  sgf: number | null;
+  sc: number | null;
+  dd: number | null;
+  dp: number | null;
+  ecr: number | null;
+  ecrSd: number | null;
+  adds48h: number;
+  drops48h: number;
+  pick: boolean;
+  trend: number;
+  rank: number;
+  v: number;
+}
+
+export interface TeamAsset {
+  id: string;
+  name: string;
+  pos: AssetPos;
+  age: number | null;
+  team: string;
+  fc: number;
+  sgf: number | null;
+  sc: number | null;
+  dd: number | null;
+  dp: number | null;
+  ecr: number | null;
+  ecrSd: number | null;
+  v: number;
+  trend: number;
+  pick: boolean;
+  year?: number;
+  round?: number;
+  tier?: "Early" | "Mid" | "Late";
+  viaName?: string;
+  onTaxi?: boolean;
+  onIR?: boolean;
+  yearsExp?: number;
+  injury?: string | null;
+  newsUpdated?: number | null;
+}
+
+export interface TeamData {
+  rid: number;
+  ownerId: string | null;
+  name: string;
+  avatar: string | null;
+  wins: number;
+  losses: number;
+  fpts: number;
+  maxPf: number;
+  raw: SleeperRoster;
+  assets: TeamAsset[];
+  playersOnly: TeamAsset[];
+  picksOnly: TeamAsset[];
+  totalV: number;
+  starterV: number;
+  picksV: number;
+  wAge: number;
+  cliffCount: number;
+  y1: number;
+  y2: number;
+  y3: number;
+  byPos: Record<Position, TeamAsset[]>;
+}
+
+export interface MarketEngineResult {
+  fmt: LeagueFormat;
+  pmap: Record<string, SlimPlayer>;
+  cacheTs: number;
+  snapshotUpdatedAt: string | null;
+  sources: {
+    fcCount: number;
+    sgfOk: boolean;
+    scOk: boolean;
+    ddOk: boolean;
+    dpOk: boolean;
+  };
+  all: MarketItem[];
+  bySid: Map<string, MarketItem>;
+  pickValue: (year: number | string, round: number, tier?: "Early" | "Mid" | "Late" | null) => number;
+  getRookieBoard: () => Array<{ sid?: string; name: string; pos: Position; college: string; v: number }>;
+}
+
+export interface NewsPulseItem {
+  id: string;
+  count?: number;
+  name: string;
+  pos: string;
+  team: string;
+  age: number | null;
+  injury: string | null;
+  depthOrder?: number | null;
+  newsUpdated: number | null;
+}
+
+export interface NewsPayload {
+  ts: number;
+  adds: NewsPulseItem[];
+  drops: NewsPulseItem[];
+  recentUpdates: NewsPulseItem[];
+}
+
+export interface PlayoffOddsRow {
+  rid: number;
+  name: string;
+  actualWins: number;
+  actualLosses: number;
+  fpts: number;
+  allPlayW: number;
+  allPlayL: number;
+  expectedWins: number;
+  scheduleLuck: number;
+  avgWeeklyPts: number;
+  stdWeeklyPts: number;
+  playoffPct: number;
+  byePct: number;
+  champPct: number;
+  projSeedAvg: number;
+  topPickPct: number;
+}
+
+export interface LeagueAnnotations {
+  tradeBlockIds: string[];
+  untouchableIds: string[];
+  targetIds: string[];
+}
+
+export interface SavedPreferences {
+  user: string;
+  season: string;
+  leagueId: string;
+  viewRosterId: number | null;
+  repo: string;
+  weights: [number, number, number, number, number, number];
+}

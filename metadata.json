@@ -1,0 +1,8 @@
+{
+  "name": "Dynasty Desk Pro",
+  "description": "Unified dynasty fantasy football analytics workbench with 6-source blended market valuations, Monte Carlo playoff odds, trade finder, rookie mock draft simulator, and live AI Dynasty GM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
