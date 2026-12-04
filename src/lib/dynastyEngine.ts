@@ -563,8 +563,8 @@ export function buildTeamsFromSleeper(
 
   const ordered = [...rosters].sort(
     (a, b) =>
-      (a.settings.wins || 0) - (b.settings.wins || 0) ||
-      (a.settings.fpts || 0) - (b.settings.fpts || 0)
+      (a.settings?.wins || 0) - (b.settings?.wins || 0) ||
+      (a.settings?.fpts || 0) - (b.settings?.fpts || 0)
   );
 
   const tierForRid = (rid: number): "Early" | "Mid" | "Late" => {

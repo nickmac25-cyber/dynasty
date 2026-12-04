@@ -165,6 +165,12 @@ export function TradeCalculatorTab() {
           partnerNeeds: partnerContext,
         }),
       });
+      const ct = response.headers.get("content-type") || "";
+      if (!ct.includes("application/json")) {
+        throw new Error(
+          "AI Trade Pitch requires the Node/Express server. Use Copy Summary on static GitHub Pages."
+        );
+      }
       const data = (await response.json()) as { pitch?: string; error?: string };
       if (!response.ok || !data.pitch) {
         throw new Error(data.error || "Unable to generate AI trade pitch.");

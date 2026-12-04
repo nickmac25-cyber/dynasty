@@ -9,6 +9,11 @@ import {
   SleeperMatchupEntry,
 } from "../lib/dynastyEngine";
 import {
+  fetchMarketWithFallback,
+  fetchNewsWithFallback,
+  fetchPlayersWithFallback,
+} from "../lib/staticFallback";
+import {
   getLeagueAnnotations,
   getSavedPreferences,
   saveLeagueAnnotations,
@@ -217,13 +222,11 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
           );
         }
 
-        const [marketRes, playersRes, newsRes, rostersRes, usersRes, tradedRes, draftsRes, allWeeks] =
+        const playersRes = await fetchPlayersWithFallback(forceMarket);
+        const [marketRes, newsRes, rostersRes, usersRes, tradedRes, draftsRes, allWeeks] =
           await Promise.all([
-            fetchJson<RawMarketPayload>(
-              `/api/market?numQbs=${numQbs}&teams=${teamsCount}&ppr=${ppr}&tep=${tep}${forceMarket ? "&force=1" : ""}`
-            ),
-            fetchJson<{ ts: number; players: Record<string, SlimPlayer> }>(`/api/players`),
-            fetchJson<NewsPayload>(`/api/news`).catch(() => null),
+            fetchMarketWithFallback(numQbs, teamsCount, ppr, tep, forceMarket),
+            fetchNewsWithFallback(playersRes.players, forceMarket).catch(() => null),
             fetchJson<SleeperRoster[]>(`${SL}/league/${lg.league_id}/rosters`),
             fetchJson<SleeperLeagueUser[]>(`${SL}/league/${lg.league_id}/users`),
             fetchJson<TradedPick[]>(`${SL}/league/${lg.league_id}/traded_picks`),
@@ -324,9 +327,7 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     setStatusText("Refreshing 24h Sleeper NFL player database & market feeds...");
     try {
-      const playersRes = await fetchJson<{ ts: number; players: Record<string, SlimPlayer> }>(
-        `/api/players?force=1`
-      );
+      const playersRes = await fetchPlayersWithFallback(true);
       setPmapData(playersRes);
       if (activeLeague) {
         await loadLeagueData(activeLeague, sleeperUid, true);
@@ -342,14 +343,14 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
 
   const refreshNews = useCallback(async () => {
     try {
-      const newsRes = await fetchJson<NewsPayload>(`/api/news?force=1`);
-      setNews(newsRes);
+      const newsRes = await fetchNewsWithFallback(pmapData?.players || {}, true);
+      if (newsRes) setNews(newsRes);
       showToast("Updated live Sleeper player news and trending pulse.", "success");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to refresh news.";
       showToast(msg, "error");
     }
-  }, [showToast]);
+  }, [pmapData, showToast]);
 
   // Auto-resume saved Sleeper user once on initial mount
   const didAutoSync = useRef(false);

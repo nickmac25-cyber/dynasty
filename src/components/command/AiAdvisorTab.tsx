@@ -108,6 +108,12 @@ export function AiAdvisorTab() {
           leagueContext,
         }),
       });
+      const ct = response.headers.get("content-type") || "";
+      if (!ct.includes("application/json")) {
+        throw new Error(
+          "Live AI GM chat requires the Express backend server. Click Copy Dossier to export your league context."
+        );
+      }
       const data = (await response.json()) as { reply?: string; error?: string };
       if (!response.ok || !data.reply) {
         throw new Error(data.error || "AI GM returned an empty response.");
@@ -118,6 +124,13 @@ export function AiAdvisorTab() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleCopyDossier = () => {
+    void navigator.clipboard?.writeText(
+      `Act as an expert Dynasty Fantasy Football GM.\n\n${leagueContext}`
+    );
+    showToast("League dossier copied to clipboard.", "success");
   };
 
   const quickPrompts = [
@@ -139,18 +152,27 @@ export function AiAdvisorTab() {
               Grounded in {me?.name} · {activeLeague?.name} · live blended values &amp; playoff odds
             </p>
           </div>
-          {messages.length > 0 && (
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => {
-                setMessages([]);
-                setAiError(null);
-              }}
-              className="text-xs text-slate-400 hover:text-white cursor-pointer"
+              onClick={handleCopyDossier}
+              className="text-xs px-2.5 py-1 rounded border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer transition"
             >
-              Reset Chat
+              Copy Dossier
             </button>
-          )}
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([]);
+                  setAiError(null);
+                }}
+                className="text-xs text-slate-400 hover:text-white cursor-pointer"
+              >
+                Reset Chat
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto py-4 space-y-4">

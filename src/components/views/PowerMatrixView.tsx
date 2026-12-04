@@ -20,8 +20,8 @@ export function PowerMatrixView() {
 
   // SVG 3-year trajectory points for My Team vs League Average vs Top Y3 Team
   const chartData = useMemo(() => {
-    if (!me || !teams.length) return null;
     const topTeam = sortedByY3[0];
+    if (!me || !teams.length || !topTeam) return null;
     const avg = (k: "totalV" | "y1" | "y2" | "y3") =>
       Math.round(teams.reduce((s, t) => s + t[k], 0) / teams.length);
     const series = [
