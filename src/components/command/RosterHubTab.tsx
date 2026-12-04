@@ -23,6 +23,7 @@ export function RosterHubTab() {
     refreshNews,
     annotations,
     toggleAnnotation,
+    setCommandTab,
   } = useDynasty();
 
   const [posFilter, setPosFilter] = useState<string>("ALL");
@@ -456,6 +457,13 @@ export function RosterHubTab() {
                 <option value="QB">QBs</option>
                 <option value="TE">TEs</option>
               </select>
+              <button
+                type="button"
+                onClick={() => setCommandTab("waivers")}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                Open Waiver Lab
+              </button>
             </div>
           </div>
 

@@ -11,7 +11,9 @@ import {
 import {
   fetchMarketWithFallback,
   fetchNewsWithFallback,
+  fetchNflStateWithFallback,
   fetchPlayersWithFallback,
+  fetchWeeklyContextWithFallback,
 } from "../lib/staticFallback";
 import {
   getLeagueAnnotations,
@@ -28,11 +30,13 @@ import type {
   SleeperDraft,
   SleeperLeague,
   SleeperLeagueUser,
+  SleeperNflState,
   SleeperRoster,
   SlimPlayer,
   TeamAsset,
   TeamData,
   TradedPick,
+  WeeklyContextPayload,
   WorkspaceId,
 } from "../types/dynasty";
 
@@ -78,6 +82,14 @@ interface DynastyContextValue {
   loading: boolean;
   statusText: string;
   errorText: string | null;
+  nflState: SleeperNflState | null;
+  selectedWeek: number;
+  setSelectedWeek: (w: number) => void;
+  weeklyContext: WeeklyContextPayload | null;
+  weeklyLoading: boolean;
+  weeklyError: string | null;
+  weekMatchups: SleeperMatchupEntry[];
+  refreshWeeklyContext: (force?: boolean) => Promise<void>;
   syncByUsername: (overrideUser?: string, overrideSeason?: string) => Promise<void>;
   selectLeagueById: (leagueId: string) => Promise<void>;
   refreshPlayerDatabase: () => Promise<void>;
@@ -129,6 +141,13 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
   );
   const [errorText, setErrorText] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const [nflState, setNflState] = useState<SleeperNflState | null>(null);
+  const [selectedWeek, setSelectedWeekState] = useState<number>(13);
+  const [weeklyContext, setWeeklyContext] = useState<WeeklyContextPayload | null>(null);
+  const [weeklyLoading, setWeeklyLoading] = useState<boolean>(false);
+  const [weeklyError, setWeeklyError] = useState<string | null>(null);
+  const [matchupsByWeek, setMatchupsByWeek] = useState<Record<number, SleeperMatchupEntry[]>>({});
 
   const showToast = useCallback((text: string, tone: "success" | "error" | "info" = "info") => {
     setToast({ id: Date.now(), text, tone });
@@ -223,10 +242,11 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
         }
 
         const playersRes = await fetchPlayersWithFallback(forceMarket);
-        const [marketRes, newsRes, rostersRes, usersRes, tradedRes, draftsRes, allWeeks] =
+        const [marketRes, newsRes, nflSt, rostersRes, usersRes, tradedRes, draftsRes, allWeeks] =
           await Promise.all([
             fetchMarketWithFallback(numQbs, teamsCount, ppr, tep, forceMarket),
             fetchNewsWithFallback(playersRes.players, forceMarket).catch(() => null),
+            fetchNflStateWithFallback(forceMarket).catch(() => null),
             fetchJson<SleeperRoster[]>(`${SL}/league/${lg.league_id}/rosters`),
             fetchJson<SleeperLeagueUser[]>(`${SL}/league/${lg.league_id}/users`),
             fetchJson<TradedPick[]>(`${SL}/league/${lg.league_id}/traded_picks`),
@@ -238,10 +258,24 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
         setRawMarket(marketRes);
         setPmapData(playersRes);
         if (newsRes) setNews(newsRes);
+        if (nflSt) setNflState(nflSt);
         setRosters(rostersRes);
         setUsers(usersRes);
         setTradedPicks(tradedRes);
         setDrafts(draftsRes);
+
+        const weekMap: Record<number, SleeperMatchupEntry[]> = {};
+        allWeeks.forEach((arr, idx) => {
+          weekMap[idx + 1] = arr;
+        });
+        setMatchupsByWeek(weekMap);
+
+        const initialWeek =
+          nflSt && String(lg.season) === String(nflSt.season)
+            ? nflSt.display_week || nflSt.week || lg.settings?.leg || 13
+            : lg.settings?.leg || nflSt?.display_week || 13;
+        const cleanInitialWeek = Math.min(18, Math.max(1, Number(initialWeek) || 13));
+        setSelectedWeekState(cleanInitialWeek);
 
         const meRoster = rostersRes.find((r) => r.owner_id === uid) || rostersRes[0];
         const savedPrefs = getSavedPreferences();
@@ -352,6 +386,58 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pmapData, showToast]);
 
+  const matchupsRef = useRef<Record<number, SleeperMatchupEntry[]>>({});
+  useEffect(() => {
+    matchupsRef.current = matchupsByWeek;
+  }, [matchupsByWeek]);
+
+  const loadWeeklyForWeek = useCallback(
+    async (wk: number, force = false) => {
+      if (!activeLeague) return;
+      setWeeklyLoading(true);
+      setWeeklyError(null);
+      try {
+        const targetSeason =
+          nflState && Number(activeLeague.season) > Number(nflState.season)
+            ? nflState.season
+            : activeLeague.season;
+        const [ctx, extraMatch] = await Promise.all([
+          fetchWeeklyContextWithFallback(targetSeason, wk, force),
+          !matchupsRef.current[wk] || force
+            ? fetchJson<SleeperMatchupEntry[]>(`${SL}/league/${activeLeague.league_id}/matchups/${wk}`).catch(
+                () => []
+              )
+            : Promise.resolve(null),
+        ]);
+        setWeeklyContext(ctx);
+        if (extraMatch) {
+          setMatchupsByWeek((prev) => ({ ...prev, [wk]: extraMatch }));
+        }
+      } catch (err) {
+        setWeeklyError(err instanceof Error ? err.message : "Failed to load weekly NFL stats.");
+      } finally {
+        setWeeklyLoading(false);
+      }
+    },
+    [activeLeague, nflState]
+  );
+
+  const setSelectedWeek = useCallback((w: number) => {
+    setSelectedWeekState(Math.min(18, Math.max(1, w)));
+  }, []);
+
+  const refreshWeeklyContext = useCallback(
+    async (force = true) => {
+      await loadWeeklyForWeek(selectedWeek, force);
+    },
+    [loadWeeklyForWeek, selectedWeek]
+  );
+
+  useEffect(() => {
+    if (!activeLeague) return;
+    void loadWeeklyForWeek(selectedWeek, false);
+  }, [activeLeague, selectedWeek, loadWeeklyForWeek]);
+
   // Auto-resume saved Sleeper user once on initial mount
   const didAutoSync = useRef(false);
   useEffect(() => {
@@ -397,6 +483,14 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     loading,
     statusText,
     errorText,
+    nflState,
+    selectedWeek,
+    setSelectedWeek,
+    weeklyContext,
+    weeklyLoading,
+    weeklyError,
+    weekMatchups: matchupsByWeek[selectedWeek] || [],
+    refreshWeeklyContext,
     syncByUsername,
     selectLeagueById,
     refreshPlayerDatabase,

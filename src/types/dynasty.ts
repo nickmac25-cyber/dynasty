@@ -14,6 +14,7 @@ export type CommandTabId =
   | "finder"
   | "roster"
   | "lineup"
+  | "waivers"
   | "draft"
   | "audit"
   | "ai";
@@ -259,4 +260,68 @@ export interface SavedPreferences {
   viewRosterId: number | null;
   repo: string;
   weights: [number, number, number, number, number, number];
+}
+
+export interface SleeperNflState {
+  week: number;
+  leg: number;
+  season: string;
+  season_type: string;
+  display_week: number;
+}
+
+export interface WeeklyProjectionEntry {
+  playerId: string;
+  pos: Position;
+  team: string;
+  opponent: string | null;
+  injuryStatus: string | null;
+  injuryBodyPart: string | null;
+  injuryNotes: string | null;
+  adpPpr: number | null;
+  stats: Record<string, number>;
+}
+
+export interface PlayerRecentWeek {
+  week: number;
+  team: string;
+  opponent: string | null;
+  ptsPpr: number;
+  ptsHalf: number;
+  ptsStd: number;
+  offSnaps: number;
+  tmOffSnaps: number;
+  snapPct: number | null;
+  targets: number;
+  receptions: number;
+  recYds: number;
+  recTds: number;
+  rzTargets: number;
+  airYards: number;
+  rushAtt: number;
+  rushYds: number;
+  rushTds: number;
+  rzRushAtt: number;
+  passAtt: number;
+  passYds: number;
+  passTds: number;
+  passInt: number;
+  rawStats: Record<string, number>;
+}
+
+export interface DvpTeamEntry {
+  avgAllowed: number;
+  deltaVsLeague: number;
+  rank: number; // 1 = softest matchup, 32 = toughest
+  games: number;
+}
+
+export interface WeeklyContextPayload {
+  cachedAt: number;
+  season: string;
+  week: number;
+  nflState: SleeperNflState;
+  projections: Record<string, WeeklyProjectionEntry>;
+  recentStats: Record<string, PlayerRecentWeek[]>;
+  dvp: Record<string, Record<Position, DvpTeamEntry>>;
 }

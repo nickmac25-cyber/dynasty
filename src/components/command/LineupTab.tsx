@@ -1,51 +1,59 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
-import { fetchJson, SLOT_ELIG } from "../../lib/dynastyEngine";
+import { fetchJson } from "../../lib/dynastyEngine";
 import { getSavedPreferences, savePreferences } from "../../lib/persistence";
-import type { Position, TeamAsset } from "../../types/dynasty";
+import {
+  evaluateStartSit,
+  type EvaluatedPlayer,
+  type LineupStrategy,
+} from "../../lib/startSitEngine";
 
-interface SleeperProjectionMap {
-  [playerId: string]: {
-    stats?: {
-      pts_ppr?: number;
-      pts_half_ppr?: number;
-      pts_std?: number;
-    };
-  };
-}
+const POS_COLOR: Record<string, string> = {
+  QB: "text-rose-400",
+  RB: "text-emerald-400",
+  WR: "text-sky-400",
+  TE: "text-amber-400",
+};
+
+const CONF_COLOR: Record<EvaluatedPlayer["confidence"], string> = {
+  "Must-Start Lock": "text-emerald-400",
+  "Strong Start": "text-sky-400",
+  "Flex Call": "text-amber-400",
+  "Risky / Fade": "text-rose-400",
+  "Sit / Inactive": "text-slate-500",
+};
+
+const MATCHUP_COLOR: Record<EvaluatedPlayer["matchupLabel"], string> = {
+  Smash: "text-emerald-400",
+  Favorable: "text-sky-400",
+  Neutral: "text-slate-300",
+  Tough: "text-rose-400",
+  "Bye / N/A": "text-slate-500",
+};
 
 export function LineupTab() {
-  const { activeLeague, teams, viewRid, showToast } = useDynasty();
+  const {
+    activeLeague,
+    teams,
+    viewRid,
+    selectedWeek,
+    setSelectedWeek,
+    weeklyContext,
+    weeklyLoading,
+    weeklyError,
+    weekMatchups,
+    refreshWeeklyContext,
+    showToast,
+  } = useDynasty();
+
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
 
-  const [week, setWeek] = useState<number>(() => activeLeague?.settings?.leg || 12);
-  const [proj, setProj] = useState<SleeperProjectionMap>({});
-  const [loadingLineup, setLoadingLineup] = useState<boolean>(false);
-  const [lineupError, setLineupError] = useState<string | null>(null);
-
+  const [strategy, setStrategy] = useState<LineupStrategy | "auto">("auto");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [repo, setRepo] = useState<string>(() => getSavedPreferences().repo);
   const [matchupsData, setMatchupsData] = useState<Record<string, unknown> | null>(null);
   const [ghStatus, setGhStatus] = useState<string>("");
-
-  const loadLineup = useCallback(async () => {
-    if (!activeLeague) return;
-    setLoadingLineup(true);
-    setLineupError(null);
-    try {
-      const data = await fetchJson<SleeperProjectionMap>(
-        `https://api.sleeper.com/projections/nfl/${activeLeague.season}/${week}?season_type=regular`
-      );
-      setProj(data || {});
-    } catch (err) {
-      setLineupError(err instanceof Error ? err.message : "Failed to load weekly projections.");
-    } finally {
-      setLoadingLineup(false);
-    }
-  }, [activeLeague, week]);
-
-  useEffect(() => {
-    void loadLineup();
-  }, [loadLineup]);
 
   const loadMatchupsJson = async () => {
     const cleanRepo = repo.trim();
@@ -57,56 +65,218 @@ export function LineupTab() {
         `https://raw.githubusercontent.com/${cleanRepo}/main/matchups.json?t=${Date.now()}`
       );
       setMatchupsData(data);
-      setGhStatus("Loaded matchups.json successfully.");
+      setGhStatus("Loaded matchups.json defensive scheme data.");
       showToast("Loaded defensive scheme matchups.", "success");
     } catch (err) {
       setGhStatus(err instanceof Error ? err.message : "Could not load matchups.json.");
     }
   };
 
-  const optimal = useMemo(() => {
-    if (!me || !activeLeague) return { chosen: [] as Array<{ slot: string; player: (TeamAsset & { pts: number }) | null }>, upgrades: 0 };
-    const slots = (activeLeague.roster_positions || []).filter(
-      (p) => p !== "BN" && p !== "IR" && p !== "TAXI"
-    );
-    const pool = me.playersOnly
-      .filter((p) => !p.onTaxi && !p.onIR)
-      .map((p) => {
-        const pr = proj[p.id]?.stats || {};
-        const pts = pr.pts_ppr || pr.pts_half_ppr || pr.pts_std || p.v / 500;
-        return { ...p, pts: Number(pts.toFixed(1)) };
-      })
-      .sort((a, b) => b.pts - a.pts);
-
-    const used = new Set<string>();
-    const chosen = slots.map((sl) => {
-      const allowed = SLOT_ELIG[sl] || [sl as Position];
-      const pick = pool.find((p) => !used.has(p.id) && allowed.includes(p.pos as Position)) || null;
-      if (pick) used.add(pick.id);
-      return { slot: sl, player: pick };
+  const analysis = useMemo(() => {
+    if (!me || !activeLeague) return null;
+    return evaluateStartSit({
+      me,
+      teams,
+      league: activeLeague,
+      weekly: weeklyContext,
+      matchups: weekMatchups,
+      strategy,
+      schemeMatchups: matchupsData,
     });
+  }, [me, teams, activeLeague, weeklyContext, weekMatchups, strategy, matchupsData]);
 
-    const curStarters = new Set(me.raw.starters || []);
-    const upgrades = chosen.filter((c) => c.player && !curStarters.has(c.player.id)).length;
-    return { chosen, upgrades };
-  }, [me, activeLeague, proj]);
+  if (!me || !activeLeague) return null;
 
-  if (!me) return null;
+  const ppr = activeLeague.scoring_settings?.rec ?? 1;
+  const tep = activeLeague.scoring_settings?.bonus_rec_te || 0;
+  const passTd = activeLeague.scoring_settings?.pass_td ?? 4;
+
+  const renderPlayerRow = (
+    slotLabel: string,
+    ev: EvaluatedPlayer,
+    isStarterRow: boolean
+  ) => {
+    const isExpanded = expandedId === ev.asset.id;
+    const snapText =
+      ev.snapPctLatest !== null
+        ? `${ev.snapPctLatest}%${
+            ev.snapDelta !== null && Math.abs(ev.snapDelta) >= 4
+              ? ` (${ev.snapDelta > 0 ? "+" : ""}${ev.snapDelta}%)`
+              : ""
+          }`
+        : "—";
+    const usageText =
+      ev.pos === "QB"
+        ? ev.passAttPerG > 0
+          ? `${ev.passAttPerG} att/g`
+          : "—"
+        : ev.pos === "RB"
+        ? ev.touchesPerG > 0
+          ? `${ev.touchesPerG} tch/g`
+          : "—"
+        : ev.targetsPerG > 0
+        ? `${ev.targetsPerG} tgt/g`
+        : "—";
+
+    const statusWarning =
+      ev.isInactive && !ev.currentlyStarted
+        ? ev.injuryStatus || "BYE/OUT"
+        : ev.injuryStatus
+        ? ev.injuryStatus
+        : ev.opponent
+        ? `vs ${ev.opponent}`
+        : "BYE";
+
+    return (
+      <Fragment key={`${slotLabel}-${ev.asset.id}`}>
+        <tr
+          onClick={() => setExpandedId(isExpanded ? null : ev.asset.id)}
+          className="hover:bg-slate-800/35 cursor-pointer transition-colors"
+        >
+          <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-400 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1.5">
+              {isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              {slotLabel}
+            </span>
+          </td>
+          <td className="py-2.5 px-2 min-w-[180px]">
+            <div className="flex items-center gap-2">
+              <span className={`font-mono text-xs font-bold ${POS_COLOR[ev.pos]}`}>{ev.pos}</span>
+              <span className="font-semibold text-white truncate">{ev.asset.name}</span>
+              <span className="text-xs text-slate-500 whitespace-nowrap">
+                {ev.asset.team || "FA"} · {statusWarning}
+              </span>
+            </div>
+            <div className="text-xs text-slate-400 truncate mt-0.5 max-w-md">{ev.whySummary}</div>
+          </td>
+          <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap">
+            {snapText}
+          </td>
+          <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap hidden sm:table-cell">
+            {usageText}
+          </td>
+          <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap hidden md:table-cell">
+            {ev.dvp ? (
+              <span className={MATCHUP_COLOR[ev.matchupLabel]}>
+                #{ev.dvp.rank} {ev.matchupLabel}
+              </span>
+            ) : (
+              <span className={MATCHUP_COLOR[ev.matchupLabel]}>{ev.matchupLabel}</span>
+            )}
+          </td>
+          <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap hidden lg:table-cell">
+            {ev.floorPts.toFixed(1)}–{ev.ceilingPts.toFixed(1)}
+          </td>
+          <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums whitespace-nowrap">
+            <span className={isStarterRow ? "text-emerald-400" : "text-slate-300"}>
+              {ev.projPts.toFixed(1)}
+            </span>
+          </td>
+          <td className={`py-2.5 px-3 text-right text-xs font-semibold whitespace-nowrap ${CONF_COLOR[ev.confidence]}`}>
+            {ev.confidence}
+          </td>
+        </tr>
+        {isExpanded && (
+          <tr className="bg-[#090d16]">
+            <td colSpan={8} className="px-4 py-3 border-t border-slate-800/70">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mb-2">
+                <div>
+                  <span className="font-semibold text-white">Expert Breakdown: </span>
+                  {ev.whySummary}
+                </div>
+                <div className="font-mono text-slate-400 tabular-nums">
+                  EV Score: <span className="text-white font-semibold">{ev.expertScore.toFixed(1)}</span> · Floor{" "}
+                  {ev.floorPts.toFixed(1)} · Ceiling {ev.ceilingPts.toFixed(1)}
+                </div>
+              </div>
+              {ev.recentGames.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono tabular-nums border-t border-slate-800/70">
+                    <thead>
+                      <tr className="text-slate-500">
+                        <th className="py-1.5 pr-3 font-medium">Week</th>
+                        <th className="py-1.5 px-2 font-medium">Opp</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Snaps</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Usage</th>
+                        <th className="py-1.5 px-2 font-medium text-right">RZ</th>
+                        <th className="py-1.5 pl-2 font-medium text-right">League Pts</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/40 text-slate-300">
+                      {ev.recentGames.map((g) => (
+                        <tr key={g.week}>
+                          <td className="py-1.5 pr-3">Wk {g.week}</td>
+                          <td className="py-1.5 px-2">{g.opponent ? `vs ${g.opponent}` : "—"}</td>
+                          <td className="py-1.5 px-2 text-right">
+                            {g.snapPct !== null ? `${g.snapPct}% (${g.offSnaps}/${g.tmOffSnaps})` : "—"}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">
+                            {ev.pos === "QB"
+                              ? `${g.passAtt} att · ${g.passYds} yd · ${g.passTds} TD`
+                              : ev.pos === "RB"
+                              ? `${g.rushAtt} car · ${g.targets} tgt · ${g.rushYds + g.recYds} yd`
+                              : `${g.targets} tgt · ${g.receptions} rec · ${g.recYds} yd`}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">{g.rzTargets + g.rzRushAtt}</td>
+                          <td className="py-1.5 pl-2 text-right font-bold text-emerald-400">
+                            {g.leaguePts.toFixed(1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500">No completed regular-season game logs recorded in the last 4 weeks.</div>
+              )}
+            </td>
+          </tr>
+        )}
+      </Fragment>
+    );
+  };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <section className="lg:col-span-2 bg-[#111827] border border-slate-800 rounded-xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div className="space-y-6">
+      {/* Control Header & H2H Matchup Context */}
+      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
           <div>
-            <h2 className="text-lg font-bold text-white">Optimal Lineup &amp; Matchup Analyzer</h2>
-            <p className="text-xs text-slate-400">
-              Live Sleeper Week {week} projections compared against your currently set starters.
+            <h2 className="text-lg font-bold text-white">Expert Start/Sit &amp; Matchup Desk</h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Custom scoring ({ppr} PPR · {passTd}pt pass TD{tep > 0 ? ` · +${tep} TEP` : ""}) · Last 4 wks snap % &amp; usage · Live DvP defense ranks
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-[#090d16] border border-slate-800 rounded-lg">
+              {(["auto", "balanced", "ceiling", "floor"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setStrategy(m)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    strategy === m
+                      ? "bg-emerald-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {m === "auto"
+                    ? "Auto"
+                    : m === "balanced"
+                    ? "Balanced"
+                    : m === "ceiling"
+                    ? "Ceiling"
+                    : "Floor"}
+                </button>
+              ))}
+            </div>
             <select
-              value={week}
-              onChange={(e) => setWeek(Number(e.target.value))}
+              value={selectedWeek}
+              onChange={(e) => setSelectedWeek(Number(e.target.value))}
               className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
             >
               {Array.from({ length: 18 }, (_, i) => i + 1).map((w) => (
@@ -117,79 +287,256 @@ export function LineupTab() {
             </select>
             <button
               type="button"
-              onClick={() => void loadLineup()}
-              disabled={loadingLineup}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
+              onClick={() => void refreshWeeklyContext(true)}
+              disabled={weeklyLoading}
+              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer whitespace-nowrap"
             >
-              {loadingLineup ? "Loading..." : "Refresh"}
+              <RefreshCw className={`w-3.5 h-3.5 ${weeklyLoading ? "animate-spin" : ""}`} />
+              {weeklyLoading ? "Syncing..." : "Refresh"}
             </button>
           </div>
         </div>
 
-        {lineupError ? (
-          <div className="text-xs text-rose-400 mb-3">{lineupError}</div>
-        ) : (
-          <div
-            className={`mb-4 rounded-lg px-3.5 py-2.5 text-xs border ${
-              optimal.upgrades > 0
-                ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
-                : "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-            }`}
-          >
-            {optimal.upgrades > 0
-              ? `${optimal.upgrades} projected lineup upgrade(s) detected compared to your current Sleeper starters.`
-              : "Your current Sleeper starting lineup matches optimal projected starters."}
+        {weeklyError && (
+          <div className="mt-3 text-xs text-rose-400">{weeklyError}</div>
+        )}
+
+        {analysis && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
+            <div>
+              <div className="text-xs text-slate-400">Optimal Lineup Proj</div>
+              <div className="text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
+                {analysis.myOptimalProj.toFixed(1)} pts
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                Current set: {analysis.myCurrentProj.toFixed(1)} pts
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Week {selectedWeek} Opponent</div>
+              <div className="text-xl font-bold font-mono text-white tabular-nums mt-0.5 truncate">
+                {analysis.oppProj !== null ? `${analysis.oppProj.toFixed(1)} pts` : "No H2H Set"}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {analysis.oppName || "Offseason / Bye"}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Projected Matchup Edge</div>
+              <div
+                className={`text-xl font-bold font-mono tabular-nums mt-0.5 ${
+                  analysis.matchupSpread === null
+                    ? "text-slate-400"
+                    : analysis.matchupSpread >= 0
+                    ? "text-emerald-400"
+                    : "text-rose-400"
+                }`}
+              >
+                {analysis.matchupSpread !== null
+                  ? `${analysis.matchupSpread >= 0 ? "+" : ""}${analysis.matchupSpread.toFixed(1)} pts`
+                  : "—"}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                Active mode: {analysis.strategy}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Lineup Action Items</div>
+              <div
+                className={`text-xl font-bold font-mono tabular-nums mt-0.5 ${
+                  analysis.recommendedSwaps.length > 0 ? "text-amber-400" : "text-emerald-400"
+                }`}
+              >
+                {analysis.recommendedSwaps.length > 0
+                  ? `${analysis.recommendedSwaps.length} Swap${analysis.recommendedSwaps.length > 1 ? "s" : ""}`
+                  : "Optimal"}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                {analysis.closeBattles.length} close flex/bench call{analysis.closeBattles.length === 1 ? "" : "s"}
+              </div>
+            </div>
           </div>
         )}
+      </section>
 
-        <div className="divide-y divide-slate-800/80">
-          {optimal.chosen.map((c, idx) => (
-            <div key={`${c.slot}-${idx}`} className="py-2.5 flex items-center justify-between text-sm">
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="font-mono text-xs font-bold text-slate-400 w-24 shrink-0">{c.slot}</span>
-                {c.player ? (
-                  <span className="truncate">
-                    <span className="font-mono text-xs text-slate-400 mr-2">{c.player.pos}</span>
-                    <span className="font-semibold text-white">{c.player.name}</span>
-                    {c.player.team && <span className="text-xs text-slate-500 ml-2">{c.player.team}</span>}
-                  </span>
-                ) : (
-                  <span className="text-slate-600 italic text-xs">Empty</span>
-                )}
+      {/* Recommended Swaps & Close Start/Sit Calls */}
+      {analysis && (analysis.recommendedSwaps.length > 0 || analysis.closeBattles.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+            <h3 className="font-bold text-white text-sm">Recommended Starter Swaps</h3>
+            <p className="text-xs text-slate-400 mb-3">
+              Changes against your currently saved Sleeper starting lineup.
+            </p>
+            {analysis.recommendedSwaps.length === 0 ? (
+              <div className="text-xs text-emerald-400 py-3">
+                Your current Sleeper starters already match the expert optimal lineup.
               </div>
-              <span className="font-mono font-bold text-emerald-400 shrink-0">
-                {c.player ? `${c.player.pts} pts` : "—"}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {analysis.recommendedSwaps.map((sw, idx) => (
+                  <div key={idx} className="py-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <div className="font-semibold text-white truncate">
+                        <span className="font-mono text-xs text-slate-400 mr-2">{sw.slot}</span>
+                        <span className="text-emerald-400">Start {sw.start.asset.name}</span>
+                        {sw.sit && <span className="text-slate-400 font-normal"> over {sw.sit.asset.name}</span>}
+                      </div>
+                      <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums shrink-0">
+                        {sw.projEdge >= 0 ? "+" : ""}
+                        {sw.projEdge.toFixed(1)} proj
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">{sw.why}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
 
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
-        <h3 className="font-bold text-white text-sm mb-1">Defensive Scheme Matchups</h3>
-        <p className="text-xs text-slate-400 mb-3">
-          Optionally load <code className="text-emerald-400">matchups.json</code> from a GitHub repository.
-        </p>
-        <input
-          value={repo}
-          onChange={(e) => setRepo(e.target.value)}
-          placeholder="owner/repo"
-          className="bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white mb-2"
-        />
-        <button
-          type="button"
-          onClick={() => void loadMatchupsJson()}
-          className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-700 mb-3 cursor-pointer"
-        >
-          Fetch matchups.json
-        </button>
-        {ghStatus && <div className="text-xs text-slate-400 mb-2">{ghStatus}</div>}
-        {matchupsData && (
-          <pre className="text-[11px] font-mono text-slate-400 bg-[#090d16] border border-slate-800 rounded-lg p-3 overflow-auto max-h-64">
-            {JSON.stringify(matchupsData, null, 2).slice(0, 1200)}
-          </pre>
-        )}
-      </section>
+          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+            <h3 className="font-bold text-white text-sm">Tightest Start / Sit Decisions</h3>
+            <p className="text-xs text-slate-400 mb-3">
+              Bench alternatives within 3.8 EV points of your last active starter.
+            </p>
+            {analysis.closeBattles.length === 0 ? (
+              <div className="text-xs text-slate-500 py-3">
+                Clear separation between your starters and bench this week.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {analysis.closeBattles.map((b, idx) => (
+                  <div key={idx} className="py-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <div className="font-semibold text-white truncate">
+                        <span className="font-mono text-xs text-slate-400 mr-2">{b.slot}</span>
+                        <span>{b.recommended.asset.name}</span>
+                        <span className="text-slate-500 font-normal"> vs {b.alternative.asset.name}</span>
+                      </div>
+                      <span className="font-mono text-xs text-sky-400 tabular-nums shrink-0">
+                        +{b.evDiff.toFixed(1)} EV
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">{b.why}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Optimal Starters + Bench Table + Optional Scheme JSON */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <section className="lg:col-span-2 bg-[#111827] border border-slate-800 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="font-bold text-white text-sm">Optimal Starting Lineup &amp; Bench</h3>
+              <p className="text-xs text-slate-400">
+                Click any player row to expand last 4 weeks of snaps, targets/carries, red-zone looks, and scoring.
+              </p>
+            </div>
+          </div>
+
+          {analysis && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-800 text-xs text-slate-400">
+                    <th className="py-2 px-3 font-medium">Slot</th>
+                    <th className="py-2 px-2 font-medium">Player &amp; Reasoning</th>
+                    <th className="py-2 px-2 font-medium text-right">Snaps</th>
+                    <th className="py-2 px-2 font-medium text-right hidden sm:table-cell">Usage</th>
+                    <th className="py-2 px-2 font-medium text-right hidden md:table-cell">DvP</th>
+                    <th className="py-2 px-2 font-medium text-right hidden lg:table-cell">Floor–Ceil</th>
+                    <th className="py-2 px-2 font-medium text-right">Proj</th>
+                    <th className="py-2 px-3 font-medium text-right">Verdict</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {analysis.chosen.map((c, idx) =>
+                    c.player ? (
+                      renderPlayerRow(c.slot, c.player, true)
+                    ) : (
+                      <tr key={`empty-${c.slot}-${idx}`}>
+                        <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{c.slot}</td>
+                        <td colSpan={7} className="py-2.5 px-2 text-xs text-slate-500 italic">
+                          Empty eligible slot
+                        </td>
+                      </tr>
+                    )
+                  )}
+                </tbody>
+                {analysis.bench.length > 0 && (
+                  <>
+                    <thead>
+                      <tr className="border-y border-slate-800 bg-[#090d16]/70 text-xs text-slate-400">
+                        <th colSpan={8} className="py-2 px-3 font-semibold">
+                          Bench &amp; Sit Candidates
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {analysis.bench.map((b) => renderPlayerRow("BN", b, false))}
+                    </tbody>
+                  </>
+                )}
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+          <h3 className="font-bold text-white text-sm mb-1">Defensive Scheme Matchups</h3>
+          <p className="text-xs text-slate-400 mb-3">
+            Built-in DvP defense ranks run automatically from Sleeper NFL stats. Optionally layer a custom <code className="text-emerald-400">matchups.json</code> feed from GitHub.
+          </p>
+          <input
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+            placeholder="owner/repo"
+            className="bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white mb-2"
+          />
+          <button
+            type="button"
+            onClick={() => void loadMatchupsJson()}
+            className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-700 mb-3 cursor-pointer"
+          >
+            Fetch matchups.json
+          </button>
+          {ghStatus && <div className="text-xs text-slate-400 mb-2">{ghStatus}</div>}
+
+          {weeklyContext && Object.keys(weeklyContext.dvp).length > 0 && (
+            <div className="mt-2 pt-3 border-t border-slate-800">
+              <div className="text-xs font-semibold text-white mb-2">
+                Softest Defenses (Last 4 Wks DvP)
+              </div>
+              <div className="space-y-1.5 text-xs">
+                {(["QB", "RB", "WR", "TE"] as const).map((pos) => {
+                  const top3 = Object.entries(weeklyContext.dvp)
+                    .map(([team, map]) => ({ team, ...map[pos] }))
+                    .filter((x) => x.games > 0)
+                    .sort((a, b) => a.rank - b.rank)
+                    .slice(0, 3);
+                  return (
+                    <div key={pos} className="flex items-center justify-between gap-2">
+                      <span className={`font-mono font-bold ${POS_COLOR[pos]}`}>{pos}</span>
+                      <span className="font-mono text-slate-300 tabular-nums truncate">
+                        {top3.map((t) => `${t.team} (+${t.deltaVsLeague})`).join(" · ")}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {matchupsData && (
+            <pre className="mt-3 text-[11px] font-mono text-slate-400 bg-[#090d16] border border-slate-800 rounded-lg p-3 overflow-auto max-h-56">
+              {JSON.stringify(matchupsData, null, 2).slice(0, 1200)}
+            </pre>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

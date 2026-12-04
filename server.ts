@@ -40,6 +40,8 @@ let playersCache: CacheEntry<Record<string, SlimPlayer>> | null = null;
 const marketCache = new Map<string, CacheEntry<unknown>>();
 let newsCache: CacheEntry<unknown> | null = null;
 let dpCsvCache: CacheEntry<{ consensus: Record<string, unknown>; picks: Array<{ label: string; v1qb: number; vsf: number }> }> | null = null;
+let nflStateCache: CacheEntry<{ week: number; leg: number; season: string; season_type: string; display_week: number }> | null = null;
+const weeklyContextCache = new Map<string, CacheEntry<unknown>>();
 
 const norm = (n: string): string =>
   (n || "")
@@ -346,6 +348,236 @@ async function createServer() {
       res.json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to fetch live player news.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Live NFL state (current season & week)
+  async function getNflState(force = false) {
+    const TTL = 15 * 60 * 1000;
+    if (!force && nflStateCache && Date.now() - nflStateCache.ts < TTL) {
+      return nflStateCache.data;
+    }
+    const raw = await fetchJsonWithTimeout<{
+      week?: number;
+      leg?: number;
+      season?: string;
+      season_type?: string;
+      display_week?: number;
+    }>(`${SL}/state/nfl`, 10000);
+    const data = {
+      week: Number(raw?.display_week || raw?.week || 1),
+      leg: Number(raw?.leg || raw?.week || 1),
+      season: String(raw?.season || new Date().getFullYear()),
+      season_type: String(raw?.season_type || "regular"),
+      display_week: Number(raw?.display_week || raw?.week || 1),
+    };
+    nflStateCache = { ts: Date.now(), data };
+    return data;
+  }
+
+  app.get("/api/nfl-state", async (req, res) => {
+    try {
+      const data = await getNflState(req.query.force === "1");
+      res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch NFL state.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Weekly NFL projections + last 4 weeks stats + Defense vs Position (DvP) (15m TTL)
+  app.get("/api/weekly-context", async (req, res) => {
+    try {
+      const nflState = await getNflState(false);
+      const season = String(req.query.season || nflState.season);
+      const reqWeek = Number(req.query.week || nflState.display_week || 1);
+      const week = Math.min(18, Math.max(1, Number.isFinite(reqWeek) ? reqWeek : 1));
+      const force = req.query.force === "1";
+
+      const cacheKey = `${season}|${week}`;
+      const TTL = 15 * 60 * 1000;
+      const cached = weeklyContextCache.get(cacheKey);
+      if (!force && cached && Date.now() - cached.ts < TTL) {
+        return res.json(cached.data);
+      }
+
+      const statWeeks: number[] = [];
+      const maxCompleted =
+        season === nflState.season && nflState.season_type === "regular"
+          ? Math.min(week - 1, Math.max(0, nflState.week - 1))
+          : week - 1;
+      for (let w = maxCompleted; w >= Math.max(1, maxCompleted - 3); w--) {
+        if (w >= 1) statWeeks.push(w);
+      }
+
+      type SleeperRawWeekItem = {
+        player_id?: string;
+        team?: string;
+        opponent?: string | null;
+        stats?: Record<string, number>;
+        player?: {
+          position?: string;
+          fantasy_positions?: string[];
+          injury_status?: string | null;
+          injury_body_part?: string | null;
+          injury_notes?: string | null;
+        };
+      };
+
+      const [projRaw, ...statResults] = await Promise.all([
+        fetchJsonWithTimeout<SleeperRawWeekItem[]>(
+          `https://api.sleeper.com/projections/nfl/${season}/${week}?season_type=regular`,
+          15000
+        ),
+        ...statWeeks.map((w) =>
+          fetchJsonWithTimeout<SleeperRawWeekItem[]>(
+            `https://api.sleeper.com/stats/nfl/${season}/${w}?season_type=regular`,
+            15000
+          ).then((arr) => ({ week: w, arr: Array.isArray(arr) ? arr : [] }))
+        ),
+      ]);
+
+      const offPos = new Set(["QB", "RB", "WR", "TE"]);
+      const pickPos = (item: SleeperRawWeekItem): "QB" | "RB" | "WR" | "TE" | null => {
+        const direct = String(item.player?.position || "").toUpperCase();
+        if (offPos.has(direct)) return direct as "QB" | "RB" | "WR" | "TE";
+        const fp = (item.player?.fantasy_positions || []).find((p) => offPos.has(String(p).toUpperCase()));
+        return fp ? (String(fp).toUpperCase() as "QB" | "RB" | "WR" | "TE") : null;
+      };
+
+      const projections: Record<string, unknown> = {};
+      if (Array.isArray(projRaw)) {
+        for (const item of projRaw) {
+          const pid = String(item.player_id || "");
+          const pos = pickPos(item);
+          if (!pid || !pos) continue;
+          const st = item.stats || {};
+          const trimmedStats: Record<string, number> = {};
+          for (const [k, v] of Object.entries(st)) {
+            if (typeof v === "number" && Number.isFinite(v) && v !== 0 && !k.startsWith("idp_")) {
+              trimmedStats[k] = v;
+            }
+          }
+          projections[pid] = {
+            playerId: pid,
+            pos,
+            team: String(item.team || ""),
+            opponent: item.opponent ? String(item.opponent) : null,
+            injuryStatus: item.player?.injury_status || null,
+            injuryBodyPart: item.player?.injury_body_part || null,
+            injuryNotes: item.player?.injury_notes || null,
+            adpPpr: typeof st.adp_dd_ppr === "number" ? st.adp_dd_ppr : null,
+            stats: trimmedStats,
+          };
+        }
+      }
+
+      const recentStats: Record<string, Array<Record<string, unknown>>> = {};
+      // Aggregate defense allowed per opponent+week+pos to compute DvP
+      const defWeekPos = new Map<string, number>();
+
+      for (const { week: sw, arr } of statResults) {
+        for (const item of arr) {
+          const pid = String(item.player_id || "");
+          const pos = pickPos(item);
+          if (!pid || !pos) continue;
+          const st = item.stats || {};
+          const offSnaps = Number(st.off_snp || 0);
+          const tmOffSnaps = Number(st.tm_off_snp || 0);
+          const snapPct = tmOffSnaps > 0 ? Math.round((offSnaps / tmOffSnaps) * 1000) / 10 : null;
+          const ptsPpr = Number(st.pts_ppr ?? st.pts_half_ppr ?? st.pts_std ?? 0);
+          const ptsHalf = Number(st.pts_half_ppr ?? ptsPpr);
+          const ptsStd = Number(st.pts_std ?? ptsPpr);
+          const trimmedRaw: Record<string, number> = {};
+          for (const [k, v] of Object.entries(st)) {
+            if (typeof v === "number" && Number.isFinite(v) && v !== 0 && !k.startsWith("idp_")) {
+              trimmedRaw[k] = v;
+            }
+          }
+
+          if (!recentStats[pid]) recentStats[pid] = [];
+          recentStats[pid].push({
+            week: sw,
+            team: String(item.team || ""),
+            opponent: item.opponent ? String(item.opponent) : null,
+            ptsPpr,
+            ptsHalf,
+            ptsStd,
+            offSnaps,
+            tmOffSnaps,
+            snapPct,
+            targets: Number(st.rec_tgt || 0),
+            receptions: Number(st.rec || 0),
+            recYds: Number(st.rec_yd || 0),
+            recTds: Number(st.rec_td || 0),
+            rzTargets: Number(st.rec_rz_tgt || 0),
+            airYards: Number(st.rec_air_yd || 0),
+            rushAtt: Number(st.rush_att || 0),
+            rushYds: Number(st.rush_yd || 0),
+            rushTds: Number(st.rush_td || 0),
+            rzRushAtt: Number(st.rush_rz_att || 0),
+            passAtt: Number(st.pass_att || 0),
+            passYds: Number(st.pass_yd || 0),
+            passTds: Number(st.pass_td || 0),
+            passInt: Number(st.pass_int || 0),
+            rawStats: trimmedRaw,
+          });
+
+          if (item.opponent && ptsPpr > 0) {
+            const dk = `${item.opponent}|${sw}|${pos}`;
+            defWeekPos.set(dk, (defWeekPos.get(dk) || 0) + ptsPpr);
+          }
+        }
+      }
+
+      // Compute DvP averages & ranks per position (1 = softest defense, 32 = hardest)
+      const byTeamPos = new Map<string, number[]>();
+      for (const [dk, totalPts] of defWeekPos.entries()) {
+        const [opp, , pos] = dk.split("|");
+        const tp = `${opp}|${pos}`;
+        const list = byTeamPos.get(tp) || [];
+        list.push(totalPts);
+        byTeamPos.set(tp, list);
+      }
+
+      const dvp: Record<string, Record<string, { avgAllowed: number; deltaVsLeague: number; rank: number; games: number }>> = {};
+      for (const pos of ["QB", "RB", "WR", "TE"]) {
+        const entries: Array<{ opp: string; avg: number; games: number }> = [];
+        for (const [tp, list] of byTeamPos.entries()) {
+          const [opp, p] = tp.split("|");
+          if (p !== pos) continue;
+          const avg = list.reduce((s, x) => s + x, 0) / list.length;
+          entries.push({ opp, avg, games: list.length });
+        }
+        const leagueAvg = entries.length
+          ? entries.reduce((s, e) => s + e.avg, 0) / entries.length
+          : 0;
+        entries.sort((a, b) => b.avg - a.avg); // highest allowed = rank 1 (softest)
+        entries.forEach((e, idx) => {
+          if (!dvp[e.opp]) dvp[e.opp] = {};
+          dvp[e.opp][pos] = {
+            avgAllowed: Math.round(e.avg * 10) / 10,
+            deltaVsLeague: Math.round((e.avg - leagueAvg) * 10) / 10,
+            rank: idx + 1,
+            games: e.games,
+          };
+        });
+      }
+
+      const payload = {
+        cachedAt: Date.now(),
+        season,
+        week,
+        nflState,
+        projections,
+        recentStats,
+        dvp,
+      };
+      weeklyContextCache.set(cacheKey, { ts: Date.now(), data: payload });
+      res.json(payload);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load weekly NFL projections & stats.";
       res.status(502).json({ error: msg });
     }
   });

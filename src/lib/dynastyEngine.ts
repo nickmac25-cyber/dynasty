@@ -718,6 +718,7 @@ export interface SleeperMatchupEntry {
   roster_id: number;
   matchup_id: number | null;
   points: number;
+  starters?: string[];
 }
 
 export function runMonteCarloOdds(
