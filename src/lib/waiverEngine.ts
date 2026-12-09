@@ -115,15 +115,20 @@ export function analyzeWaivers(params: {
     [...teams].sort((a, b) => b.starterV - a.starterV).findIndex((t) => t.rid === me.rid) + 1;
   const rankY3 = [...teams].sort((a, b) => b.y3 - a.y3).findIndex((t) => t.rid === me.rid) + 1;
   const playoffPct = myOdds?.playoffPct ?? (rankStart <= Math.ceil(teams.length / 2) ? 62 : 28);
+  const firstRdPicks = me.picksOnly.filter((p) => p.round === 1).length;
 
   let detectedMode: Exclude<WaiverMode, "auto"> = "retool";
   let modeReason = `Middle-pack roster (#${rankStart} starter strength, ${playoffPct.toFixed(0)}% playoff odds) — balance weekly ceiling with young upside.`;
-  if (playoffPct >= 62 || rankStart <= Math.max(2, Math.ceil(teams.length * 0.34))) {
+  if (playoffPct >= 62 || (rankStart <= Math.max(2, Math.ceil(teams.length * 0.34)) && me.wins >= me.losses)) {
     detectedMode = "win-now";
     modeReason = `Contender profile (#${rankStart} starters, ${playoffPct.toFixed(0)}% playoff odds) — prioritize immediate points, handcuffs, and injury/bye plug-ins.`;
-  } else if (playoffPct <= 25 && rankStart > Math.ceil(teams.length * 0.6)) {
+  } else if (
+    (playoffPct <= 38 && rankStart > Math.ceil(teams.length * 0.5)) ||
+    (me.wins + 2 < me.losses && rankStart > Math.ceil(teams.length * 0.5)) ||
+    (firstRdPicks >= 2 && rankStart > Math.ceil(teams.length * 0.5))
+  ) {
     detectedMode = "rebuild";
-    modeReason = `Rebuilding posture (#${rankStart} starters, #${rankY3} 3-yr outlook, ${playoffPct.toFixed(0)}% playoff odds) — prioritize <=24yo snap risers, IR stashes, and dynasty value over older streamers.`;
+    modeReason = `Rebuilding posture (#${rankStart} starters, #${rankY3} 3-yr outlook, ${playoffPct.toFixed(0)}% playoff odds) — strictly prioritize <=24yo target/touch breakouts, IR stashes, and dynasty value over short-term streamers.`;
   }
 
   const activeMode: Exclude<WaiverMode, "auto"> = modeOverride === "auto" ? detectedMode : modeOverride;
@@ -205,8 +210,9 @@ export function analyzeWaivers(params: {
       let dropScore = Math.max(0, 4500 - p.v) / 45; // lower trade value = higher drop score
       if (projPts < 3.5) dropScore += 18;
       if (snapPctLatest !== null && snapPctLatest < 22) dropScore += 16;
-      if (activeMode === "rebuild" && (p.age || 26) >= (CLIFF[p.pos as Position] || 29) - 1) {
-        dropScore += 14;
+      if (activeMode === "rebuild") {
+        if ((p.age || 26) >= (CLIFF[p.pos as Position] || 29) - 1) dropScore += 18;
+        if ((p.age || 26) <= 23 && p.v >= 700) dropScore -= 25; // Protect young upside stashes on rebuilders
       }
       if ((p.age || 25) >= 29 && p.v < 1500) dropScore += 12;
 
@@ -324,39 +330,52 @@ export function analyzeWaivers(params: {
     const tags: string[] = [];
     const angles = new Set<Exclude<WaiverAngle, "ALL">>();
 
+    // Require real ball-handling/target volume so blocking TE2s or decoy WRs with high snaps never score as breakouts
+    const passAttPerG = activeG.length
+      ? activeG.reduce((s, g) => s + Number(g.rawStats?.pass_att || 0), 0) / gCount
+      : 0;
+    const latestTargets = activeG[0]?.targets || 0;
+    const latestTouches = (activeG[0]?.rushAtt || 0) + (activeG[0]?.receptions || 0);
+    const hasRealBallVolume =
+      pos === "QB"
+        ? passAttPerG >= 15 || projPts >= 10
+        : pos === "RB"
+        ? touchesPerG >= 5.5 || latestTouches >= 7 || rzLooks3w >= 2 || handcuffToMyRb
+        : targetsPerG >= 3.2 || latestTargets >= 4 || rzLooks3w >= 2;
+
     // Composite expert waiver score (0..100+ scale)
     const needMult = 0.88 + ((needByPos.get(pos) || 40) / 100) * 0.28;
-    const valPts = Math.min(42, dynastyVal / 95);
+    const valPts = Math.min(44, dynastyVal / 90);
     const projScore =
       activeMode === "win-now"
         ? projPts * 2.45
         : activeMode === "rebuild"
-        ? projPts * 0.9
-        : projPts * 1.75;
+        ? projPts * 0.25
+        : projPts * 1.6;
     const usageScore =
-      (snapPctLatest ? Math.min(18, snapPctLatest * 0.22) : 0) +
-      (snapDelta && snapDelta >= 10 ? Math.min(14, snapDelta * 0.45) : 0) +
-      targetsPerG * 1.45 +
-      touchesPerG * 0.8 +
-      rzLooks3w * 1.6;
+      (hasRealBallVolume && snapPctLatest ? Math.min(16, snapPctLatest * 0.2) : 0) +
+      (hasRealBallVolume && snapDelta && snapDelta >= 10 ? Math.min(14, snapDelta * 0.45) : 0) +
+      targetsPerG * 1.6 +
+      touchesPerG * 0.85 +
+      rzLooks3w * 1.7;
     const trendScore = Math.min(14, adds24h / 180) + (trend30d > 100 ? Math.min(10, trend30d / 120) : 0);
 
     let modeBonus = 0;
     if (age !== null && age <= 24) {
-      modeBonus += activeMode === "rebuild" ? 16 : 7;
+      modeBonus += activeMode === "rebuild" ? (hasRealBallVolume || dynastyVal >= 900 ? 18 : 9) : 7;
       tags.push(`Age ${age}`);
       angles.add("youth");
     }
-    if (yearsExp <= 1 && (snapPctLatest || 0) >= 35) {
-      modeBonus += activeMode === "rebuild" ? 11 : 6;
+    if (yearsExp <= 1 && (snapPctLatest || 0) >= 35 && hasRealBallVolume) {
+      modeBonus += activeMode === "rebuild" ? 12 : 6;
       tags.push(`Yr ${yearsExp} Role`);
       angles.add("youth");
       angles.add("breakout");
     }
-    if (snapDelta !== null && snapDelta >= 12) {
+    if (hasRealBallVolume && snapDelta !== null && snapDelta >= 12) {
       tags.push(`Snaps +${snapDelta}%`);
       angles.add("breakout");
-    } else if (snapPctLatest !== null && snapPctLatest >= 55) {
+    } else if (hasRealBallVolume && snapPctLatest !== null && snapPctLatest >= 55) {
       tags.push(`${snapPctLatest}% Snaps`);
       angles.add("breakout");
     }
@@ -364,22 +383,22 @@ export function analyzeWaivers(params: {
       tags.push(`${rzLooks3w} RZ Looks`);
       angles.add("breakout");
     }
-    if (projPts >= 8.5) {
+    if (projPts >= 8.5 && activeMode !== "rebuild") {
       tags.push(`${projPts} Proj`);
       angles.add("starter");
     }
     if (handcuffToMyRb) {
-      modeBonus += activeMode === "win-now" ? 18 : 11;
+      modeBonus += activeMode === "win-now" ? 18 : age !== null && age <= 25 ? 10 : 3;
       tags.push("Your RB Handcuff");
       angles.add("handcuff");
     } else if (pos === "RB" && (sp.depth_chart_order === 2 || room.fragileStarter)) {
-      modeBonus += 9;
+      modeBonus += activeMode === "rebuild" && age !== null && age >= 26 ? 1 : 9;
       tags.push(room.injuredCount > 0 ? "Injured Backfield Opp" : "RB2 Handcuff");
       angles.add("handcuff");
     }
     const injUp = String(injuryStatus || "").toUpperCase();
     if (injUp === "IR" || injUp === "PUP") {
-      modeBonus += activeMode === "rebuild" ? 13 : 6;
+      modeBonus += activeMode === "rebuild" ? (dynastyVal >= 900 || (age !== null && age <= 24) ? 15 : 2) : 6;
       tags.push(`${injUp} Stash`);
       angles.add("injury");
     }
@@ -387,12 +406,26 @@ export function analyzeWaivers(params: {
       tags.push(`+${adds24h.toLocaleString()} Adds`);
     }
     if (pos === "QB" && market.fmt.numQbs === 2 && projPts >= 10) {
-      modeBonus += 14;
+      modeBonus += activeMode === "rebuild" && age !== null && age >= 28 ? 2 : 14;
       tags.push("SFLEX QB Start");
       angles.add("starter");
     }
 
-    const waiverScore = Math.round((valPts + projScore + usageScore + trendScore + modeBonus) * needMult * 10) / 10;
+    // Rebuilders strictly avoid low-upside older backup TEs, older depth RBs, and short-term vet plugs
+    if (activeMode === "rebuild") {
+      if (age !== null && age >= 26 && dynastyVal < 1800) {
+        modeBonus -= 28;
+      } else if (pos === "TE" && (age === null || age >= 25) && dynastyVal < 1500) {
+        modeBonus -= 25;
+      } else if (!hasRealBallVolume && dynastyVal < 1100 && injUp !== "IR" && injUp !== "PUP") {
+        modeBonus -= 16;
+      }
+    }
+
+    const waiverScore = Math.max(
+      0,
+      Math.round((valPts + projScore + usageScore + trendScore + modeBonus) * needMult * 10) / 10
+    );
 
     // Realistic FAAB % recommendation
     const rawFaab =
@@ -533,20 +566,33 @@ export function analyzeWaivers(params: {
   const pickedAddIds = new Set<string>();
 
   // First try to pick diverse high-value moves (best overall, best positional need fit, best handcuff/breakout)
-  const sortedForMoves = [...candidates].slice(0, 20);
+  const sortedForMoves = [...candidates].slice(0, 24);
   for (const add of sortedForMoves) {
     if (topMoves.length >= 5) break;
     if (pickedAddIds.has(add.sid)) continue;
 
+    // On rebuilders, skip older/low-upside backup additions completely
+    if (activeMode === "rebuild") {
+      const youngOrValuable = (add.age !== null && add.age <= 24) || add.dynastyVal >= 1200;
+      if (!youngOrValuable) continue;
+      if (add.pos === "TE" && add.targetsPerG < 3.5 && add.dynastyVal < 1500) continue;
+    }
+
     // Pick best droppable player whose value & weekly utility are clearly inferior
     const drop =
-      dropCandidates.find(
-        (d) =>
-          !usedDropIds.has(d.asset.id) &&
-          (add.waiverScore >= 52 || add.dynastyVal > d.asset.v + 150 || add.projPts > d.projPts + 3.5)
-      ) || null;
+      dropCandidates.find((d) => {
+        if (usedDropIds.has(d.asset.id)) return false;
+        const valDiff = add.dynastyVal - d.asset.v;
+        if (activeMode === "rebuild") {
+          // Never drop higher dynasty value or young stash for marginal add
+          if (d.asset.age && d.asset.age <= 24 && valDiff < 250) return false;
+          return valDiff >= 150 || (add.age !== null && add.age <= 24 && add.targetsPerG >= 4 && valDiff >= -50);
+        }
+        return add.waiverScore >= 52 || valDiff > 150 || add.projPts > d.projPts + 3.5;
+      }) || null;
 
     if (!drop && topMoves.length >= 2) continue;
+    if (!drop && activeMode === "rebuild" && add.dynastyVal < 1200) continue;
 
     pickedAddIds.add(add.sid);
     if (drop) usedDropIds.add(drop.asset.id);

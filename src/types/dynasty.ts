@@ -10,6 +10,7 @@ export type WorkspaceId =
   | "history";
 
 export type CommandTabId =
+  | "todo"
   | "trade"
   | "finder"
   | "roster"
@@ -41,6 +42,8 @@ export interface SleeperLeague {
     playoff_teams?: number;
     taxi_slots?: number;
     taxi_years?: number;
+    reserve_slots?: number;
+    trade_deadline?: number;
     draft_rounds?: number;
     max_keepers?: number;
     [key: string]: number | undefined;
@@ -324,4 +327,13 @@ export interface WeeklyContextPayload {
   projections: Record<string, WeeklyProjectionEntry>;
   recentStats: Record<string, PlayerRecentWeek[]>;
   dvp: Record<string, Record<Position, DvpTeamEntry>>;
+}
+
+export interface DismissedActionRecord {
+  actionKey: string;
+  dismissedDay: string;
+  dismissedAt: number;
+  convictionAtDismiss: number;
+  hardSuppressCount: number;
+  lastReasonHash: string;
 }

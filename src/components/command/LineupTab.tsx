@@ -171,6 +171,9 @@ export function LineupTab() {
           <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap hidden lg:table-cell">
             {ev.floorPts.toFixed(1)}–{ev.ceilingPts.toFixed(1)}
           </td>
+          <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap hidden xl:table-cell">
+            {ev.sleeperProj > 0 ? ev.sleeperProj.toFixed(1) : "—"}
+          </td>
           <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums whitespace-nowrap">
             <span className={isStarterRow ? "text-emerald-400" : "text-slate-300"}>
               {ev.projPts.toFixed(1)}
@@ -182,7 +185,7 @@ export function LineupTab() {
         </tr>
         {isExpanded && (
           <tr className="bg-[#090d16]">
-            <td colSpan={8} className="px-4 py-3 border-t border-slate-800/70">
+            <td colSpan={9} className="px-4 py-3 border-t border-slate-800/70">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mb-2">
                 <div>
                   <span className="font-semibold text-white">Expert Breakdown: </span>
@@ -248,7 +251,7 @@ export function LineupTab() {
           <div>
             <h2 className="text-lg font-bold text-white">Expert Start/Sit &amp; Matchup Desk</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Custom scoring ({ppr} PPR · {passTd}pt pass TD{tep > 0 ? ` · +${tep} TEP` : ""}) · Last 4 wks snap % &amp; usage · Live DvP defense ranks
+              Driven by usage volume, snap share, TD-smoothed form, offensive pace &amp; DvP ({ppr} PPR · {passTd}pt pass TD{tep > 0 ? ` · +${tep} TEP` : ""}) — not Sleeper projections
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -304,12 +307,12 @@ export function LineupTab() {
         {analysis && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
             <div>
-              <div className="text-xs text-slate-400">Optimal Lineup Proj</div>
+              <div className="text-xs text-slate-400">Optimal Expert EV</div>
               <div className="text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
-                {analysis.myOptimalProj.toFixed(1)} pts
+                {analysis.myOptimalProj.toFixed(1)} EV
               </div>
               <div className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                Current set: {analysis.myCurrentProj.toFixed(1)} pts
+                Current set: {analysis.myCurrentProj.toFixed(1)} EV
               </div>
             </div>
             <div>
@@ -448,7 +451,8 @@ export function LineupTab() {
                     <th className="py-2 px-2 font-medium text-right hidden sm:table-cell">Usage</th>
                     <th className="py-2 px-2 font-medium text-right hidden md:table-cell">DvP</th>
                     <th className="py-2 px-2 font-medium text-right hidden lg:table-cell">Floor–Ceil</th>
-                    <th className="py-2 px-2 font-medium text-right">Proj</th>
+                    <th className="py-2 px-2 font-medium text-right hidden xl:table-cell">SL Ref</th>
+                    <th className="py-2 px-2 font-medium text-right">Expert EV</th>
                     <th className="py-2 px-3 font-medium text-right">Verdict</th>
                   </tr>
                 </thead>
@@ -459,7 +463,7 @@ export function LineupTab() {
                     ) : (
                       <tr key={`empty-${c.slot}-${idx}`}>
                         <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{c.slot}</td>
-                        <td colSpan={7} className="py-2.5 px-2 text-xs text-slate-500 italic">
+                        <td colSpan={8} className="py-2.5 px-2 text-xs text-slate-500 italic">
                           Empty eligible slot
                         </td>
                       </tr>
@@ -470,7 +474,7 @@ export function LineupTab() {
                   <>
                     <thead>
                       <tr className="border-y border-slate-800 bg-[#090d16]/70 text-xs text-slate-400">
-                        <th colSpan={8} className="py-2 px-3 font-semibold">
+                        <th colSpan={9} className="py-2 px-3 font-semibold">
                           Bench &amp; Sit Candidates
                         </th>
                       </tr>

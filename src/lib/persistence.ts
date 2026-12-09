@@ -78,3 +78,82 @@ export function saveLeagueAnnotations(leagueId: string, annotations: LeagueAnnot
     // Ignore storage quota error
   }
 }
+
+export function getLocalDayKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function getDismissedActions(leagueId: string): Record<string, import("../types/dynasty").DismissedActionRecord> {
+  if (!leagueId) return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(`dd_todo_dismiss_${leagueId}`) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      return raw as Record<string, import("../types/dynasty").DismissedActionRecord>;
+    }
+  } catch {
+    // ignore parse error
+  }
+  return {};
+}
+
+export function saveDismissedActions(
+  leagueId: string,
+  map: Record<string, import("../types/dynasty").DismissedActionRecord>
+): void {
+  if (!leagueId) return;
+  try {
+    localStorage.setItem(`dd_todo_dismiss_${leagueId}`, JSON.stringify(map));
+  } catch {
+    // ignore quota error
+  }
+}
+
+export function getTodoDailyMeta(leagueId: string): { lastDayKey: string; updatedAt: number } | null {
+  if (!leagueId) return null;
+  try {
+    const raw = JSON.parse(localStorage.getItem(`dd_todo_daily_${leagueId}`) || "null");
+    if (raw && typeof raw === "object" && typeof raw.lastDayKey === "string") {
+      return { lastDayKey: raw.lastDayKey, updatedAt: Number(raw.updatedAt || 0) };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveTodoDailyMeta(leagueId: string, dayKey: string): void {
+  if (!leagueId) return;
+  try {
+    localStorage.setItem(
+      `dd_todo_daily_${leagueId}`,
+      JSON.stringify({ lastDayKey: dayKey, updatedAt: Date.now() })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export type PersistedPosture = "auto" | "win-now" | "retool" | "rebuild";
+
+export function getLeaguePostureOverride(leagueId: string): PersistedPosture {
+  if (!leagueId) return "auto";
+  try {
+    const v = localStorage.getItem(`dd_posture_${leagueId}`);
+    if (v === "win-now" || v === "retool" || v === "rebuild" || v === "auto") return v;
+  } catch {
+    // ignore
+  }
+  return "auto";
+}
+
+export function saveLeaguePostureOverride(leagueId: string, mode: PersistedPosture): void {
+  if (!leagueId) return;
+  try {
+    localStorage.setItem(`dd_posture_${leagueId}`, mode);
+  } catch {
+    // ignore
+  }
+}

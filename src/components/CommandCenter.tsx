@@ -1,5 +1,6 @@
 import { useDynasty } from "../context/DynastyContext";
 import type { CommandTabId } from "../types/dynasty";
+import { TodoTab } from "./command/TodoTab";
 import { TradeCalculatorTab } from "./command/TradeCalculatorTab";
 import { TradeFinderTab } from "./command/TradeFinderTab";
 import { RosterHubTab } from "./command/RosterHubTab";
@@ -10,6 +11,7 @@ import { AuditTab } from "./command/AuditTab";
 import { AiAdvisorTab } from "./command/AiAdvisorTab";
 
 const TABS: Array<{ id: CommandTabId; label: string }> = [
+  { id: "todo", label: "Things To Do" },
   { id: "trade", label: "Trade & Targets" },
   { id: "finder", label: "Trade Finder" },
   { id: "roster", label: "Roster, Taxi & News" },
@@ -45,6 +47,7 @@ export function CommandCenter() {
         })}
       </div>
 
+      {commandTab === "todo" && <TodoTab />}
       {commandTab === "trade" && <TradeCalculatorTab />}
       {commandTab === "finder" && <TradeFinderTab />}
       {commandTab === "roster" && <RosterHubTab />}

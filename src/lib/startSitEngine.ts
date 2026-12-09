@@ -15,7 +15,9 @@ export type LineupStrategy = "balanced" | "ceiling" | "floor";
 export interface EvaluatedPlayer {
   asset: TeamAsset;
   pos: Position;
-  projPts: number;
+  projPts: number; // Expert Expected Points (used for lineup decisions)
+  sleeperProj: number; // Sleeper/RotoWire projection (reference contrast only)
+  expertVsSleeper: number;
   floorPts: number;
   ceilingPts: number;
   expertScore: number;
@@ -25,8 +27,10 @@ export interface EvaluatedPlayer {
   snapDelta: number | null;
   targetsPerG: number;
   touchesPerG: number;
+  airYardsPerG: number;
   rzLooks3w: number;
   passAttPerG: number;
+  teamAvgSnaps: number | null;
   opponent: string | null;
   dvp: DvpTeamEntry | null;
   matchupLabel: "Smash" | "Favorable" | "Neutral" | "Tough" | "Bye / N/A";
@@ -135,6 +139,95 @@ export function scoreLeagueStats(
 }
 
 const INACTIVE_STATUSES = new Set(["OUT", "IR", "PUP", "SUS", "SUSPENDED", "NFI", "COV", "NA"]);
+const RECENCY_WEIGHTS = [0.42, 0.28, 0.18, 0.12];
+
+interface TeamEnv {
+  avgSnaps: number;
+}
+
+function buildTeamEnvMap(weekly: WeeklyContextPayload | null): Map<string, TeamEnv> {
+  const snapsByTeamWeek = new Map<string, number>();
+  if (!weekly?.recentStats) return new Map();
+  for (const list of Object.values(weekly.recentStats)) {
+    for (const g of list) {
+      if (g.team && g.tmOffSnaps > 0) {
+        const k = `${g.team}|${g.week}`;
+        snapsByTeamWeek.set(k, Math.max(snapsByTeamWeek.get(k) || 0, g.tmOffSnaps));
+      }
+    }
+  }
+  const listByTeam = new Map<string, number[]>();
+  for (const [k, snp] of snapsByTeamWeek.entries()) {
+    const team = k.split("|")[0];
+    const arr = listByTeam.get(team) || [];
+    arr.push(snp);
+    listByTeam.set(team, arr);
+  }
+  const out = new Map<string, TeamEnv>();
+  for (const [team, arr] of listByTeam.entries()) {
+    out.set(team, {
+      avgSnaps: Math.round((arr.reduce((s, x) => s + x, 0) / arr.length) * 10) / 10,
+    });
+  }
+  return out;
+}
+
+function talentPriorPts(asset: TeamAsset, pos: Position, league: SleeperLeague | null): number {
+  const v = Math.max(0, Math.min(10000, asset.v || 0));
+  const sc = league?.scoring_settings || {};
+  const ppr = sc.rec ?? 1;
+  const tep = sc.bonus_rec_te || 0;
+  const passTd = sc.pass_td ?? 4;
+  if (pos === "QB") {
+    const base = 10.5 + Math.pow(v / 10000, 0.65) * 11.5;
+    return Math.round((base + (passTd >= 6 ? 1.4 : 0)) * 10) / 10;
+  }
+  if (pos === "RB") {
+    const base = 5.0 + Math.pow(v / 10000, 0.62) * 14.0;
+    return Math.round((base + ppr * 1.1) * 10) / 10;
+  }
+  if (pos === "WR") {
+    const base = 4.8 + Math.pow(v / 10000, 0.62) * 13.8;
+    return Math.round((base + ppr * 1.6) * 10) / 10;
+  }
+  const base = 3.8 + Math.pow(v / 10000, 0.62) * 9.8;
+  return Math.round((base + ppr * 1.2 + tep * 1.8) * 10) / 10;
+}
+
+function expectedGamePtsFromUsage(
+  g: PlayerRecentWeek & { leaguePts: number },
+  pos: Position,
+  league: SleeperLeague | null
+): number {
+  const sc = league?.scoring_settings || {};
+  const ppr = sc.rec ?? 1;
+  const tep = sc.bonus_rec_te || 0;
+  const passTd = sc.pass_td ?? 4;
+  const rushTd = sc.rush_td ?? 6;
+  const recTd = sc.rec_td ?? 6;
+
+  // Strip volatile actual TDs from leaguePts and replace with expected TDs from RZ looks + volume
+  const actualTdPts = g.passTds * passTd + g.rushTds * rushTd + g.recTds * recTd;
+  const baseNonTd = Math.max(0, g.leaguePts - actualTdPts);
+
+  if (pos === "QB") {
+    const expPassTd = g.passAtt * 0.044;
+    const expRushTd = g.rzRushAtt * 0.16 + g.rushAtt * 0.015;
+    const expTdPts = expPassTd * passTd + expRushTd * rushTd;
+    return baseNonTd + expTdPts;
+  }
+  if (pos === "RB") {
+    const expTd = g.rzRushAtt * 0.2 + g.rzTargets * 0.16 + g.rushAtt * 0.018 + g.targets * 0.018;
+    const expRecBoost = Math.max(0, (g.targets * 0.76 - g.receptions) * (ppr + (sc.bonus_rec_rb || 0) + 0.6));
+    return baseNonTd + expTd * 6 + expRecBoost;
+  }
+  const catchRate = pos === "TE" ? 0.72 : 0.65;
+  const airExpPts = g.airYards * 0.045;
+  const tgtBaseline = g.targets * (catchRate * (ppr + (pos === "TE" ? tep : 0)) + 0.55);
+  const expRecTd = g.rzTargets * 0.19 + g.targets * 0.032 + g.airYards * 0.0022;
+  const repeatable = 0.55 * baseNonTd + 0.45 * (tgtBaseline + airExpPts);
+  return repeatable + expRecTd * recTd;
+}
 
 export function evaluateSinglePlayer(
   asset: TeamAsset,
@@ -142,7 +235,8 @@ export function evaluateSinglePlayer(
   weekly: WeeklyContextPayload | null,
   strategy: LineupStrategy,
   currentlyStarted: boolean,
-  schemeMatchups?: Record<string, unknown> | null
+  schemeMatchups?: Record<string, unknown> | null,
+  teamEnvMap?: Map<string, TeamEnv>
 ): EvaluatedPlayer {
   const pos = (POS.includes(asset.pos as Position) ? asset.pos : "WR") as Position;
   const projEntry: WeeklyProjectionEntry | undefined = weekly?.projections?.[asset.id];
@@ -173,22 +267,17 @@ export function evaluateSinglePlayer(
   const isInactive =
     Boolean(asset.onIR) || INACTIVE_STATUSES.has(injUpper) || (!opponent && hasProjEntry);
 
-  let rawProj = projEntry ? scoreLeagueStats(projEntry.stats, league, pos) : 0;
-  if (!projEntry && !isByeOrFa && !isInactive) {
-    // Only if Sleeper has no projection array yet (e.g. deep offseason), estimate lightly from recent/value
-    rawProj =
-      recentGames.length > 0
-        ? Math.round((recentGames.reduce((s, g) => s + g.leaguePts, 0) / recentGames.length) * 10) / 10
-        : Math.round((asset.v / 620) * 10) / 10;
-  }
+  const sleeperProj =
+    isInactive || isByeOrFa
+      ? 0
+      : projEntry
+      ? scoreLeagueStats(projEntry.stats, league, pos)
+      : 0;
 
-  if (isInactive || isByeOrFa) {
-    rawProj = 0;
-  } else if (injUpper === "DOUBTFUL") {
-    rawProj = Math.round(rawProj * 0.25 * 10) / 10;
-  }
+  const activeGames = recentGames.filter(
+    (g) => g.leaguePts > 0 || (g.offSnaps || 0) > 0 || g.targets > 0 || g.rushAtt > 0 || g.passAtt > 0
+  );
 
-  const activeGames = recentGames.filter((g) => g.leaguePts > 0 || (g.offSnaps || 0) > 0);
   const recentAvg = activeGames.length
     ? Math.round((activeGames.reduce((s, g) => s + g.leaguePts, 0) / activeGames.length) * 10) / 10
     : null;
@@ -214,11 +303,59 @@ export function evaluateSinglePlayer(
         (activeGames.reduce((s, g) => s + g.rushAtt + g.receptions, 0) / gCount) * 10
       ) / 10
     : 0;
+  const airYardsPerG = activeGames.length
+    ? Math.round((activeGames.reduce((s, g) => s + g.airYards, 0) / gCount) * 10) / 10
+    : 0;
   const rzLooks3w = activeGames.reduce((s, g) => s + g.rzTargets + g.rzRushAtt, 0);
   const passAttPerG = activeGames.length
     ? Math.round((activeGames.reduce((s, g) => s + g.passAtt, 0) / gCount) * 10) / 10
     : 0;
 
+  const envMap = teamEnvMap || buildTeamEnvMap(weekly);
+  const teamAvgSnaps = teamCode ? envMap.get(teamCode)?.avgSnaps ?? null : null;
+
+  // Compute Recency-Weighted Actual & Expected Usage Points (no Sleeper projection dependency!)
+  let weightedActual = 0;
+  let weightedExpectedUsage = 0;
+  let wSum = 0;
+  activeGames.slice(0, 4).forEach((g, idx) => {
+    const w = RECENCY_WEIGHTS[idx] ?? 0.1;
+    weightedActual += g.leaguePts * w;
+    weightedExpectedUsage += expectedGamePtsFromUsage(g, pos, league) * w;
+    wSum += w;
+  });
+  if (wSum > 0) {
+    weightedActual /= wSum;
+    weightedExpectedUsage /= wSum;
+  }
+
+  // Snap-trend momentum adjustment (captures emerging vs shrinking roles ahead of Sleeper projections)
+  const snapRoleAdj =
+    snapDelta !== null
+      ? Math.max(-1.6, Math.min(2.0, snapDelta * 0.06))
+      : 0;
+  const highSnapBonus =
+    snapPctLatest !== null
+      ? snapPctLatest >= 80
+        ? 0.6
+        : snapPctLatest < 35
+        ? -0.7
+        : 0
+      : 0;
+
+  // Team offensive pace nudge
+  const paceAdj =
+    teamAvgSnaps !== null
+      ? teamAvgSnaps >= 66
+        ? 0.55
+        : teamAvgSnaps <= 57
+        ? -0.45
+        : 0
+      : 0;
+
+  const talentAnchor = talentPriorPts(asset, pos, league);
+
+  // DvP Matchup Adjustment (from real opponent fantasy points allowed over last 4 wks)
   const dvp = opponent && weekly?.dvp?.[opponent]?.[pos] ? weekly.dvp[opponent][pos] : null;
   let matchupLabel: EvaluatedPlayer["matchupLabel"] = "Neutral";
   let matchupAdj = 0;
@@ -226,103 +363,110 @@ export function evaluateSinglePlayer(
   if (!opponent || isByeOrFa) {
     matchupLabel = "Bye / N/A";
   } else if (dvp && dvp.games >= 1) {
-    if (dvp.rank <= 7) {
+    if (dvp.rank <= 6) {
       matchupLabel = "Smash";
-      matchupAdj = 1.1;
-    } else if (dvp.rank <= 13) {
+      matchupAdj = 2.0;
+    } else if (dvp.rank <= 12) {
       matchupLabel = "Favorable";
-      matchupAdj = 0.55;
-    } else if (dvp.rank >= 26) {
+      matchupAdj = 1.05;
+    } else if (dvp.rank >= 27) {
       matchupLabel = "Tough";
-      matchupAdj = -0.95;
-    } else if (dvp.rank >= 20) {
+      matchupAdj = -1.75;
+    } else if (dvp.rank >= 21) {
       matchupLabel = "Neutral";
-      matchupAdj = -0.35;
+      matchupAdj = -0.75;
     }
   }
 
-  // Optional user-loaded matchups.json scheme adjustment if keyed by team or player name
+  // Optional user-loaded matchups.json scheme adjustment
   if (schemeMatchups && opponent) {
     const teamRow =
       (schemeMatchups[teamCode] as Record<string, unknown> | undefined) ||
       (schemeMatchups[opponent] as Record<string, unknown> | undefined);
     const grade = Number(teamRow?.edge || teamRow?.boost || 0);
     if (Number.isFinite(grade) && grade !== 0) {
-      matchupAdj += Math.max(-1, Math.min(1, grade * 0.4));
+      matchupAdj += Math.max(-1.2, Math.min(1.2, grade * 0.45));
     }
   }
 
-  // Volatility / Floor & Ceiling bands
+  let expertBase = 0;
+  if (isInactive || isByeOrFa) {
+    expertBase = 0;
+  } else if (activeGames.length >= 2) {
+    // True Expert Model: 54% repeatable opportunity/usage + 31% recency-weighted production + 15% talent anchor
+    expertBase =
+      0.54 * weightedExpectedUsage +
+      0.31 * weightedActual +
+      0.15 * talentAnchor +
+      snapRoleAdj +
+      highSnapBonus;
+  } else if (activeGames.length === 1) {
+    expertBase =
+      0.38 * weightedExpectedUsage +
+      0.27 * weightedActual +
+      0.35 * talentAnchor +
+      snapRoleAdj;
+  } else {
+    // Zero recent logs (Week 1 or IR return): anchor on talent curve + optional Sleeper prior
+    expertBase = sleeperProj > 0 ? 0.65 * talentAnchor + 0.35 * sleeperProj : talentAnchor;
+  }
+
+  let expertExpected =
+    isInactive || isByeOrFa ? 0 : Math.max(0, expertBase + matchupAdj + paceAdj);
+  if (injUpper === "DOUBTFUL") {
+    expertExpected *= 0.25;
+  }
+  const expertProjRounded = Math.round(expertExpected * 10) / 10;
+
+  // Empirical Floor & Ceiling
   const recentVals = activeGames.map((g) => g.leaguePts);
   const meanRecent = recentVals.length
     ? recentVals.reduce((s, x) => s + x, 0) / recentVals.length
-    : rawProj;
+    : expertProjRounded;
   const empiricalStd =
     recentVals.length >= 2
       ? Math.sqrt(recentVals.reduce((s, x) => s + Math.pow(x - meanRecent, 2), 0) / recentVals.length)
       : pos === "QB"
-      ? rawProj * 0.24
+      ? expertProjRounded * 0.24
       : pos === "RB"
-      ? rawProj * 0.34
+      ? expertProjRounded * 0.34
       : pos === "TE"
-      ? rawProj * 0.44
-      : rawProj * 0.38;
+      ? expertProjRounded * 0.43
+      : expertProjRounded * 0.38;
 
-  const clampedSpread = Math.max(rawProj * 0.18, Math.min(rawProj * 0.62, empiricalStd));
-  const injFloorPenalty = injUpper === "QUESTIONABLE" ? 0.78 : injUpper === "DOUBTFUL" ? 0.25 : 1.0;
+  const clampedSpread = Math.max(
+    expertProjRounded * 0.18,
+    Math.min(expertProjRounded * 0.62, empiricalStd)
+  );
+  const injFloorPenalty = injUpper === "QUESTIONABLE" ? 0.76 : injUpper === "DOUBTFUL" ? 0.25 : 1.0;
   const floorPts =
-    rawProj <= 0 ? 0 : Math.round(Math.max(0, (rawProj - clampedSpread * 0.78) * injFloorPenalty) * 10) / 10;
+    expertProjRounded <= 0
+      ? 0
+      : Math.round(Math.max(0, (expertProjRounded - clampedSpread * 0.78) * injFloorPenalty) * 10) / 10;
   const ceilingPts =
-    rawProj <= 0 ? 0 : Math.round((rawProj + clampedSpread * 1.15 + Math.max(0, matchupAdj) * 1.2) * 10) / 10;
+    expertProjRounded <= 0
+      ? 0
+      : Math.round(
+          (expertProjRounded + clampedSpread * 1.15 + Math.max(0, matchupAdj) * 0.8 + (airYardsPerG >= 75 ? 1.1 : 0)) *
+            10
+        ) / 10;
 
-  // Recent form & role momentum blend
-  const formDelta = recentAvg !== null && rawProj > 0 ? Math.max(-2.2, Math.min(2.2, (recentAvg - rawProj) * 0.24)) : 0;
-  const roleStabilityBonus =
-    snapPctLatest !== null
-      ? snapPctLatest >= 75
-        ? 0.45
-        : snapPctLatest >= 55
-        ? 0.15
-        : snapPctLatest < 35
-        ? -0.45
-        : 0
-      : 0;
-  const rzBonus = rzLooks3w >= 5 ? 0.45 : rzLooks3w >= 2 ? 0.2 : 0;
-  const qPenalty = injUpper === "QUESTIONABLE" ? -0.8 : injUpper === "DOUBTFUL" ? -3.0 : 0;
+  const qPenalty = injUpper === "QUESTIONABLE" ? -1.0 : injUpper === "DOUBTFUL" ? -3.0 : 0;
 
   let expertScore = 0;
-  if (rawProj > 0) {
+  if (expertProjRounded > 0) {
     if (strategy === "ceiling") {
-      expertScore =
-        rawProj * 0.52 +
-        ceilingPts * 0.36 +
-        matchupAdj * 1.25 +
-        formDelta * 0.8 +
-        rzBonus +
-        qPenalty * 0.6;
+      expertScore = expertProjRounded * 0.52 + ceilingPts * 0.42 + Math.max(0, matchupAdj) * 0.5 + qPenalty * 0.6;
     } else if (strategy === "floor") {
-      expertScore =
-        rawProj * 0.54 +
-        floorPts * 0.38 +
-        roleStabilityBonus * 1.6 +
-        matchupAdj * 0.7 +
-        formDelta * 0.6 +
-        qPenalty * 1.4;
+      expertScore = expertProjRounded * 0.52 + floorPts * 0.42 + highSnapBonus * 1.3 + qPenalty * 1.4;
     } else {
-      expertScore =
-        rawProj * 0.78 +
-        (recentAvg !== null ? recentAvg * 0.14 : rawProj * 0.14) +
-        matchupAdj +
-        formDelta * 0.4 +
-        roleStabilityBonus +
-        rzBonus +
-        qPenalty;
+      expertScore = expertProjRounded + qPenalty;
     }
     expertScore = Math.round(Math.max(0, expertScore) * 10) / 10;
   }
 
   let confidence: EvaluatedPlayer["confidence"] = "Flex Call";
-  if (isInactive || isByeOrFa || rawProj <= 0) confidence = "Sit / Inactive";
+  if (isInactive || isByeOrFa || expertProjRounded <= 0) confidence = "Sit / Inactive";
   else if (injUpper === "DOUBTFUL") confidence = "Risky / Fade";
   else if (
     (pos === "QB" && expertScore >= 18) ||
@@ -340,6 +484,8 @@ export function evaluateSinglePlayer(
     confidence = "Risky / Fade";
   }
 
+  const expertVsSleeper = Math.round((expertProjRounded - sleeperProj) * 10) / 10;
+
   const reasons: string[] = [];
   if (isByeOrFa) {
     reasons.push(teamCode && teamCode !== "FA" ? "On Bye / no scheduled Week matchup" : "Free Agent / inactive");
@@ -350,7 +496,7 @@ export function evaluateSinglePlayer(
   } else {
     if (injRaw) {
       reasons.push(
-        `Injury tag: ${injRaw}${projEntry?.injuryBodyPart ? ` (${projEntry.injuryBodyPart})` : ""} widens downside risk`
+        `Injury tag: ${injRaw}${projEntry?.injuryBodyPart ? ` (${projEntry.injuryBodyPart})` : ""} adds downside variance`
       );
     }
     if (snapPctLatest !== null) {
@@ -362,7 +508,7 @@ export function evaluateSinglePlayer(
     }
     if (pos === "QB" && passAttPerG > 0) {
       reasons.push(
-        `${passAttPerG} pass att/g${touchesPerG > 1 ? ` + ${Math.round(touchesPerG * 10) / 10} rush/g` : ""}`
+        `${passAttPerG} pass att/g${touchesPerG > 1 ? ` + ${touchesPerG} rush/g` : ""}`
       );
     } else if (pos === "RB" && touchesPerG > 0) {
       reasons.push(
@@ -370,7 +516,7 @@ export function evaluateSinglePlayer(
       );
     } else if ((pos === "WR" || pos === "TE") && targetsPerG > 0) {
       reasons.push(
-        `${targetsPerG} targets/g${rzLooks3w > 0 ? ` · ${rzLooks3w} RZ targets` : ""}`
+        `${targetsPerG} tgt/g${airYardsPerG >= 45 ? ` · ${airYardsPerG} air yds/g` : ""}${rzLooks3w > 0 ? ` · ${rzLooks3w} RZ` : ""}`
       );
     }
     if (recentAvg !== null) {
@@ -383,18 +529,22 @@ export function evaluateSinglePlayer(
     } else if (opponent) {
       reasons.push(`vs ${opponent}`);
     }
-    if (pos === "TE" && (league?.scoring_settings?.bonus_rec_te || 0) > 0) {
-      reasons.push(`+${league?.scoring_settings?.bonus_rec_te} TEP reception boost`);
+    if (teamAvgSnaps !== null && teamAvgSnaps >= 66) {
+      reasons.push(`high-pace ${teamAvgSnaps} snaps/g offense`);
     }
-    if (pos === "QB" && (league?.scoring_settings?.pass_td || 4) >= 6) {
-      reasons.push("6-pt pass TD scoring boost");
+    if (sleeperProj > 0 && Math.abs(expertVsSleeper) >= 2.0) {
+      reasons.push(
+        `Expert ${expertVsSleeper > 0 ? "+" : ""}${expertVsSleeper.toFixed(1)} vs Sleeper (${sleeperProj.toFixed(1)})`
+      );
     }
   }
 
   return {
     asset,
     pos,
-    projPts: rawProj,
+    projPts: expertProjRounded,
+    sleeperProj,
+    expertVsSleeper,
     floorPts,
     ceilingPts,
     expertScore,
@@ -404,8 +554,10 @@ export function evaluateSinglePlayer(
     snapDelta,
     targetsPerG,
     touchesPerG,
+    airYardsPerG,
     rzLooks3w,
     passAttPerG,
+    teamAvgSnaps,
     opponent,
     dvp,
     matchupLabel,
@@ -430,6 +582,7 @@ export function evaluateStartSit(params: {
   schemeMatchups?: Record<string, unknown> | null;
 }): StartSitAnalysis {
   const { me, teams, league, weekly, matchups, strategy, schemeMatchups } = params;
+  const teamEnvMap = buildTeamEnvMap(weekly);
 
   const curStarterSet = new Set(me.raw.starters || []);
   const slots = (league.roster_positions || []).filter((s) => Boolean(SLOT_ELIG[s]));
@@ -437,7 +590,6 @@ export function evaluateStartSit(params: {
     ? slots
     : ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "FLEX", "SUPER_FLEX"];
 
-  // Compute opponent projection from current Sleeper matchup week
   let oppName: string | null = null;
   let oppProj: number | null = null;
   const myMatchRow = matchups.find((m) => m.roster_id === me.rid);
@@ -453,18 +605,19 @@ export function evaluateStartSit(params: {
           ? oppMatchRow.starters
           : oppTeam.raw.starters || [];
         const oppStartAssets = oppTeam.playersOnly.filter((p) => oppStarterIds.includes(p.id));
-        const evaluatedOpp = (oppStartAssets.length ? oppStartAssets : oppTeam.playersOnly.slice(0, displaySlots.length)).map(
-          (p) => evaluateSinglePlayer(p, league, weekly, "balanced", true, schemeMatchups)
-        );
+        const evaluatedOpp = (
+          oppStartAssets.length ? oppStartAssets : oppTeam.playersOnly.slice(0, displaySlots.length)
+        ).map((p) => evaluateSinglePlayer(p, league, weekly, "balanced", true, schemeMatchups, teamEnvMap));
         oppProj = Math.round(evaluatedOpp.reduce((s, e) => s + e.projPts, 0) * 10) / 10;
       }
     }
   }
 
-  // First pass in balanced mode to gauge optimal projection vs opponent for auto strategy
   const basePool = me.playersOnly
     .filter((p) => !p.onTaxi && !p.onIR)
-    .map((p) => evaluateSinglePlayer(p, league, weekly, "balanced", curStarterSet.has(p.id), schemeMatchups));
+    .map((p) =>
+      evaluateSinglePlayer(p, league, weekly, "balanced", curStarterSet.has(p.id), schemeMatchups, teamEnvMap)
+    );
 
   const solveLineup = (pool: EvaluatedPlayer[]) => {
     const indexedSlots = displaySlots.map((slot, idx) => ({
@@ -472,7 +625,6 @@ export function evaluateStartSit(params: {
       idx,
       eligCount: (SLOT_ELIG[slot] || [slot]).length,
     }));
-    // Tightest-constraint-first (QB/RB/WR/TE before REC_FLEX/WRRB_FLEX before FLEX before SUPER_FLEX)
     const solveOrder = [...indexedSlots].sort((a, b) => a.eligCount - b.eligCount || a.idx - b.idx);
     const sortedPool = [...pool].sort((a, b) => b.expertScore - a.expertScore || b.projPts - a.projPts);
     const used = new Set<string>();
@@ -481,9 +633,7 @@ export function evaluateStartSit(params: {
     for (const s of solveOrder) {
       const allowed = SLOT_ELIG[s.slot] || [s.slot as Position];
       const pick =
-        sortedPool.find(
-          (p) => !used.has(p.asset.id) && !p.isInactive && allowed.includes(p.pos)
-        ) ||
+        sortedPool.find((p) => !used.has(p.asset.id) && !p.isInactive && allowed.includes(p.pos)) ||
         sortedPool.find((p) => !used.has(p.asset.id) && allowed.includes(p.pos)) ||
         null;
       if (pick) used.add(pick.asset.id);
@@ -513,7 +663,15 @@ export function evaluateStartSit(params: {
       : me.playersOnly
           .filter((p) => !p.onTaxi && !p.onIR)
           .map((p) =>
-            evaluateSinglePlayer(p, league, weekly, activeStrategy, curStarterSet.has(p.id), schemeMatchups)
+            evaluateSinglePlayer(
+              p,
+              league,
+              weekly,
+              activeStrategy,
+              curStarterSet.has(p.id),
+              schemeMatchups,
+              teamEnvMap
+            )
           );
 
   const solved = solveLineup(evalPool);
@@ -521,14 +679,12 @@ export function evaluateStartSit(params: {
     Math.round(solved.chosen.reduce((s, c) => s + (c.player?.projPts || 0), 0) * 10) / 10;
 
   const curEvaluated = evalPool.filter((p) => curStarterSet.has(p.asset.id));
-  const myCurrentProj =
-    Math.round(curEvaluated.reduce((s, p) => s + p.projPts, 0) * 10) / 10;
+  const myCurrentProj = Math.round(curEvaluated.reduce((s, p) => s + p.projPts, 0) * 10) / 10;
 
   const bench = evalPool
     .filter((p) => !solved.used.has(p.asset.id))
     .sort((a, b) => b.expertScore - a.expertScore || b.projPts - a.projPts);
 
-  // Identify recommended swaps vs user's current Sleeper starters
   const recommendedSwaps: StartSitSwap[] = [];
   const currentlyBenchedOptStarters = solved.chosen.filter(
     (c) => c.player && !curStarterSet.has(c.player.asset.id)
@@ -550,9 +706,9 @@ export function evaluateStartSit(params: {
     const projEdge = Math.round((c.player.projPts - (sitCand?.projPts || 0)) * 10) / 10;
     const why = sitCand
       ? sitCand.isInactive
-        ? `${sitCand.asset.name} is ${sitCand.injuryStatus || "inactive/bye"}; ${c.player.asset.name} projects for ${c.player.projPts} pts (${c.player.whySummary}).`
-        : `${c.player.asset.name} (${c.player.projPts} proj, ${c.player.expertScore} EV) outscores ${sitCand.asset.name} (${sitCand.projPts} proj, ${sitCand.expertScore} EV): ${c.player.reasons.slice(0, 3).join(", ")}.`
-      : `Fill open ${c.slot} with ${c.player.asset.name} (${c.player.projPts} proj pts).`;
+        ? `${sitCand.asset.name} is ${sitCand.injuryStatus || "inactive/bye"}; ${c.player.asset.name} earns ${c.player.projPts} expert EV (${c.player.whySummary}).`
+        : `${c.player.asset.name} (${c.player.projPts} expert EV) beats ${sitCand.asset.name} (${sitCand.projPts} expert EV): ${c.player.reasons.slice(0, 3).join(", ")}.`
+      : `Fill open ${c.slot} with ${c.player.asset.name} (${c.player.projPts} expert EV).`;
 
     recommendedSwaps.push({
       slot: c.slot,
@@ -564,7 +720,6 @@ export function evaluateStartSit(params: {
     });
   }
 
-  // Close Start/Sit battles (top bench challengers within 3.5 EV pts of an active starter)
   const closeBattles: StartSitBattle[] = [];
   const seenBattleKeys = new Set<string>();
   for (const b of bench.slice(0, 6)) {
@@ -579,8 +734,10 @@ export function evaluateStartSit(params: {
     if (diff <= 3.8 && !seenBattleKeys.has(bk)) {
       seenBattleKeys.add(bk);
       const edgeReasons: string[] = [];
-      if (closest.player.projPts > b.projPts + 0.5) {
-        edgeReasons.push(`+${(closest.player.projPts - b.projPts).toFixed(1)} proj pts`);
+      if ((closest.player.targetsPerG || 0) > (b.targetsPerG || 0) + 1.2) {
+        edgeReasons.push(`more targets (${closest.player.targetsPerG} vs ${b.targetsPerG}/g)`);
+      } else if ((closest.player.touchesPerG || 0) > (b.touchesPerG || 0) + 2.5) {
+        edgeReasons.push(`heavier touch volume (${closest.player.touchesPerG} vs ${b.touchesPerG}/g)`);
       }
       if ((closest.player.snapPctLatest || 0) > (b.snapPctLatest || 0) + 10) {
         edgeReasons.push(`higher snap share (${closest.player.snapPctLatest}% vs ${b.snapPctLatest ?? "?"}%)`);
@@ -589,7 +746,7 @@ export function evaluateStartSit(params: {
         edgeReasons.push(`softer DvP (#${closest.player.dvp.rank} vs ${closest.player.opponent})`);
       }
       if ((closest.player.recentAvg || 0) > (b.recentAvg || 0) + 1) {
-        edgeReasons.push(`better recent form (${closest.player.recentAvg} vs ${b.recentAvg ?? "—"} PPG)`);
+        edgeReasons.push(`stronger recent form (${closest.player.recentAvg} vs ${b.recentAvg ?? "—"} PPG)`);
       }
       closeBattles.push({
         slot: closest.slot,
@@ -598,7 +755,7 @@ export function evaluateStartSit(params: {
         evDiff: diff,
         why:
           edgeReasons.length > 0
-            ? `Edge goes to ${closest.player.asset.name} (${diff.toFixed(1)} EV margin): ${edgeReasons.join(", ")}.`
+            ? `Expert edge goes to ${closest.player.asset.name} (${diff.toFixed(1)} EV margin): ${edgeReasons.join(", ")}.`
             : `${closest.player.asset.name} holds a narrow ${diff.toFixed(1)}-pt EV edge over ${b.asset.name} under ${activeStrategy} strategy.`,
       });
     }

@@ -129,7 +129,7 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [workspace, setWorkspace] = useState<WorkspaceId>("command");
-  const [commandTab, setCommandTab] = useState<CommandTabId>("trade");
+  const [commandTab, setCommandTab] = useState<CommandTabId>("todo");
 
   const [sideA, setSideA] = useState<TeamAsset[]>([]);
   const [sideB, setSideB] = useState<TeamAsset[]>([]);
