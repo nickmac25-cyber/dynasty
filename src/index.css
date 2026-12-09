@@ -11,11 +11,21 @@
     font-family: var(--font-sans);
     background-color: #090d16;
     color: #f1f5f9;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     font-family: var(--font-sans);
     letter-spacing: 0.005em;
+    overscroll-behavior-y: contain;
+  }
+
+  button,
+  a,
+  select,
+  [role="button"] {
+    touch-action: manipulation;
   }
 
   .font-mono {
@@ -26,6 +36,23 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 ::-webkit-scrollbar {

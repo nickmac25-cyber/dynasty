@@ -3,11 +3,9 @@ import { ChevronDown, ChevronRight, RefreshCw, RotateCcw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import {
   getDismissedActions,
-  getLeaguePostureOverride,
   getLocalDayKey,
   getTodoDailyMeta,
   saveDismissedActions,
-  saveLeaguePostureOverride,
   saveTodoDailyMeta,
   type PersistedPosture,
 } from "../../lib/persistence";
@@ -55,6 +53,8 @@ export function TodoTab() {
     nflState,
     selectedWeek,
     setCommandTab,
+    postureOverride,
+    setPostureOverride,
     loadTradeIntoCalculator,
     refreshWeeklyContext,
     refreshNews,
@@ -64,7 +64,6 @@ export function TodoTab() {
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
   const [dayKey, setDayKey] = useState<string>(() => getLocalDayKey());
   const [dismissedMap, setDismissedMap] = useState<Record<string, DismissedActionRecord>>({});
-  const [postureOverride, setPostureOverride] = useState<PersistedPosture>("auto");
   const [pushbackKey, setPushbackKey] = useState<string | null>(null);
   const [showDismissed, setShowDismissed] = useState<boolean>(false);
   const [lastDailyRefresh, setLastDailyRefresh] = useState<number | null>(null);
@@ -75,7 +74,6 @@ export function TodoTab() {
     const today = getLocalDayKey();
     setDayKey(today);
     setDismissedMap(getDismissedActions(activeLeague.league_id));
-    setPostureOverride(getLeaguePostureOverride(activeLeague.league_id));
     const meta = getTodoDailyMeta(activeLeague.league_id);
     if (!meta) {
       saveTodoDailyMeta(activeLeague.league_id, today);
@@ -147,7 +145,6 @@ export function TodoTab() {
 
   const handlePostureChange = (next: PersistedPosture) => {
     setPostureOverride(next);
-    saveLeaguePostureOverride(activeLeague.league_id, next);
   };
 
   const persistDismiss = (item: TodoActionItem, forceOverride: boolean) => {

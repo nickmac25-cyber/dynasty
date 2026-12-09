@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { useDynasty } from "../../context/DynastyContext";
+import { evaluateTeamPosture } from "../../lib/leagueAnalysis";
 
 export function PowerMatrixView() {
-  const { teams, viewRid, playoffOdds } = useDynasty();
+  const { teams, viewRid, playoffOdds, postureOverride } = useDynasty();
   const [sub, setSub] = useState<"matrix" | "age" | "odds">("matrix");
 
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
@@ -12,11 +13,6 @@ export function PowerMatrixView() {
     () => [...playoffOdds].sort((a, b) => b.playoffPct - a.playoffPct || b.expectedWins - a.expectedWins),
     [playoffOdds]
   );
-
-  const medStart = useMemo(() => {
-    const vals = [...teams].map((t) => t.starterV).sort((a, b) => a - b);
-    return vals[Math.floor(vals.length / 2)] || 1;
-  }, [teams]);
 
   // SVG 3-year trajectory points for My Team vs League Average vs Top Y3 Team
   const chartData = useMemo(() => {
@@ -109,16 +105,12 @@ export function PowerMatrixView() {
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {sortedByStart.map((t, i) => {
-                const isContender = t.starterV >= medStart;
-                const isYoung = t.wAge < 26.2;
-                const arch =
-                  isContender && isYoung
-                    ? { label: "Dynasty Juggernaut", cls: "text-emerald-400" }
-                    : isContender
-                    ? { label: "Win-Now Contender", cls: "text-amber-400" }
-                    : isYoung
-                    ? { label: "Young Rebuilder", cls: "text-sky-400" }
-                    : { label: "Aging Pretender", cls: "text-rose-400" };
+                const profile = evaluateTeamPosture(
+                  t,
+                  teams,
+                  playoffOdds,
+                  t.rid === me.rid ? postureOverride : "auto"
+                );
                 return (
                   <tr
                     key={t.rid}
@@ -126,7 +118,9 @@ export function PowerMatrixView() {
                   >
                     <td className="py-2.5 px-3 font-mono text-slate-400">#{i + 1}</td>
                     <td className="py-2.5 px-3 font-semibold text-white">{t.name}</td>
-                    <td className={`py-2.5 px-3 font-semibold ${arch.cls}`}>{arch.label}</td>
+                    <td className={`py-2.5 px-3 font-semibold ${profile.archetypeClass}`}>
+                      {profile.archetype}
+                    </td>
                     <td className="py-2.5 px-3 text-right font-mono font-bold text-white">
                       {t.starterV.toLocaleString()}
                     </td>

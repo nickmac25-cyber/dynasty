@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
-import { ageFlag, CLIFF, POS, projV } from "../../lib/dynastyEngine";
-import type { Position } from "../../types/dynasty";
+import { ageFlag, projV } from "../../lib/dynastyEngine";
+import { analyzeWaivers } from "../../lib/waiverEngine";
+import type { NewsPulseItem } from "../../types/dynasty";
 
 const POS_TEXT: Record<string, string> = {
   QB: "text-rose-400",
@@ -20,6 +21,9 @@ export function RosterHubTab() {
     rosters,
     market,
     news,
+    weeklyContext,
+    playoffOdds,
+    postureOverride,
     refreshNews,
     annotations,
     toggleAnnotation,
@@ -93,134 +97,46 @@ export function RosterHubTab() {
   }, [me, activeLeague, teams]);
 
   const waiverStashes = useMemo(() => {
-    if (!me || !market) return [];
-    const rostered = new Set(
-      rosters.flatMap((r) => [...(r.players || []), ...(r.taxi || []), ...(r.reserve || [])])
-    );
-    const injSet = new Set(["IR", "PUP", "OUT", "DOUBTFUL", "QUESTIONABLE"]);
-    const myRbTeams = new Set<string>();
-    me.playersOnly.forEach((p) => {
-      if (p.pos === "RB" && p.team && (p.v >= 2200 || market.pmap[p.id]?.depth_chart_order === 1)) {
-        myRbTeams.add(p.team);
-      }
+    if (!me || !activeLeague || !market) return [];
+    const lab = analyzeWaivers({
+      me,
+      teams,
+      rosters,
+      league: activeLeague,
+      market,
+      weekly: weeklyContext,
+      news,
+      playoffOdds,
+      modeOverride: postureOverride,
     });
-
-    const roomMap = new Map<string, { rosteredCount: number; injuredCount: number; fragileStarter: boolean }>();
-    teams.forEach((t) => {
-      t.playersOnly.forEach((p) => {
-        if (!p.team || p.team === "FA" || !POS.includes(p.pos as Position)) return;
-        const key = `${p.team}_${p.pos}`;
-        const cur = roomMap.get(key) || { rosteredCount: 0, injuredCount: 0, fragileStarter: false };
-        cur.rosteredCount += 1;
-        const injCode = String(p.injury || market.pmap[p.id]?.injury_status || "").toUpperCase();
-        if (injSet.has(injCode)) cur.injuredCount += 1;
-        const cliff = CLIFF[p.pos as Position] || 30;
-        if (injSet.has(injCode) || (p.age && p.age >= cliff - (p.pos === "QB" ? 0 : 1))) {
-          cur.fragileStarter = true;
+    return lab.candidates
+      .filter((c) => {
+        if (stashPos !== "ALL" && c.pos !== stashPos) return false;
+        if (stashAngle === "ALL") return true;
+        if (stashAngle === "opp") {
+          return c.angles.includes("breakout") || c.angles.includes("handcuff") || c.angles.includes("starter");
         }
-        roomMap.set(key, cur);
-      });
-    });
+        return c.angles.includes(stashAngle as "youth" | "injury" | "handcuff");
+      })
+      .slice(0, 12);
+  }, [me, activeLeague, market, teams, rosters, weeklyContext, news, playoffOdds, postureOverride, stashPos, stashAngle]);
 
-    const stashes: Array<{
-      sid: string;
-      name: string;
-      pos: string;
-      team: string;
-      age: number | null;
-      val: number;
-      yr3: number;
-      score: number;
-      tags: string[];
-    }> = [];
-
-    for (const [sid, sp] of Object.entries(market.pmap)) {
-      if (rostered.has(sid) || !POS.includes(sp.position as Position)) continue;
-      if (stashPos !== "ALL" && sp.position !== stashPos) continue;
-      const m = market.bySid.get(sid);
-      const val = m?.v || 0;
-      const trend = m?.trend || 0;
-      const age = sp.age || 27;
-      const yearsExp = sp.years_exp ?? 99;
-      const yr3 = projV({ pos: sp.position as Position, age: sp.age || 26, v: val }, 3);
-      const team = sp.team || "FA";
-      const room =
-        team && team !== "FA"
-          ? roomMap.get(`${team}_${sp.position}`) || { rosteredCount: 0, injuredCount: 0, fragileStarter: false }
-          : { rosteredCount: 0, injuredCount: 0, fragileStarter: false };
-
-      let score = val;
-      const tags: string[] = [];
-      const angles = new Set<string>();
-
-      if (age <= 23) {
-        score += 350;
-        tags.push(`Age ${Math.floor(age)}`);
-        angles.add("youth");
-      }
-      if (yearsExp <= 1 && trend > 0) {
-        score += 150;
-        tags.push(`Yr ${yearsExp} +Trend`);
-        angles.add("youth");
-      }
-      if (team && team !== "FA") {
-        if (room.rosteredCount <= 1) {
-          score += 300;
-          tags.push(`${room.rosteredCount} Ahead`);
-          angles.add("opp");
-        }
-        if (room.fragileStarter || room.injuredCount > 0) {
-          score += 275;
-          tags.push("Room Cliff/Inj");
-          angles.add("opp");
-        }
-      }
-      if (sp.position === "RB" && (sp.depth_chart_order === 2 || room.rosteredCount === 0)) {
-        if (team && myRbTeams.has(team)) {
-          score += 650;
-          tags.push("Your RB Handcuff");
-          angles.add("handcuff");
-          angles.add("opp");
-        } else if (sp.depth_chart_order === 2) {
-          score += 400;
-          tags.push("RB2 Depth");
-          angles.add("opp");
-        }
-      }
-      const pInj = String(sp.injury_status || "").toUpperCase();
-      if (injSet.has(pInj)) {
-        score += pInj === "IR" || pInj === "PUP" ? 350 : 225;
-        tags.push(`${pInj} Stash`);
-        angles.add("injury");
-        angles.add("opp");
-      }
-
-      if (stashAngle !== "ALL" && !angles.has(stashAngle)) continue;
-      if (score >= 400 || stashAngle !== "ALL") {
-        stashes.push({
-          sid,
-          name: sp.full_name,
-          pos: sp.position,
-          team,
-          age: sp.age ? Math.floor(sp.age) : null,
-          val,
-          yr3,
-          score,
-          tags,
-        });
-      }
-    }
-
-    return stashes.sort((a, b) => b.score - a.score).slice(0, 12);
-  }, [me, market, rosters, teams, stashPos, stashAngle]);
-
-  const myRosterNews = useMemo(() => {
-    if (!me || !news) return [];
+  const myRosterNews = useMemo<{
+    trendingHits: NewsPulseItem[];
+    injuryHits: Array<{ id: string; name: string; pos: string; team: string; detail: string }>;
+  }>(() => {
+    if (!me) return { trendingHits: [], injuryHits: [] };
     const myIds = new Set(me.playersOnly.map((p) => p.id));
-    const trendingHits = [...news.adds, ...news.drops].filter((n) => myIds.has(n.id));
+    const trendingHits = news ? [...news.adds, ...news.drops].filter((n) => myIds.has(n.id)) : [];
     const injuryHits = me.playersOnly
       .filter((p) => p.injury)
-      .map((p) => ({ id: p.id, name: p.name, pos: p.pos, team: p.team, detail: `Status: ${p.injury}` }));
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        pos: p.pos,
+        team: p.team,
+        detail: `Status: ${p.injury}`,
+      }));
     return { trendingHits, injuryHits };
   }, [me, news]);
 
@@ -483,12 +399,12 @@ export function RosterHubTab() {
                     </span>
                   </div>
                   <div className="text-xs text-emerald-400 mt-0.5 truncate">
-                    {s.tags.join(" · ") || "Market Value"}
+                    {s.tags.join(" · ") || s.tierLabel}
                   </div>
                 </div>
                 <div className="text-right font-mono shrink-0">
-                  <div className="text-xs font-bold text-white">{s.val.toLocaleString()}</div>
-                  <div className="text-xs text-sky-400">{s.yr3.toLocaleString()} 3y</div>
+                  <div className="text-xs font-bold text-white">{s.dynastyVal.toLocaleString()}</div>
+                  <div className="text-xs text-sky-400">{s.yr3Val.toLocaleString()} 3y</div>
                 </div>
               </div>
             ))}
@@ -519,25 +435,37 @@ export function RosterHubTab() {
             <div className="text-xs text-slate-500">Loading live NFL momentum...</div>
           ) : (
             <div className="space-y-4 overflow-y-auto max-h-96 pr-1 text-xs">
-              {Array.isArray((myRosterNews as { injuryHits?: unknown[] }).injuryHits) &&
-                (myRosterNews as { injuryHits: Array<{ id: string; name: string; pos: string; detail: string }> })
-                  .injuryHits.length > 0 && (
-                  <div>
-                    <div className="font-semibold text-rose-400 mb-1.5">Your Roster Injury Watch</div>
-                    <div className="divide-y divide-slate-800/80">
-                      {(
-                        myRosterNews as {
-                          injuryHits: Array<{ id: string; name: string; pos: string; detail: string }>;
-                        }
-                      ).injuryHits.map((h) => (
-                        <div key={h.id} className="py-1.5 flex justify-between">
-                          <span className="text-white font-medium">{h.name}</span>
-                          <span className="text-rose-400 font-mono">{h.detail}</span>
-                        </div>
-                      ))}
-                    </div>
+              {myRosterNews.injuryHits.length > 0 && (
+                <div>
+                  <div className="font-semibold text-rose-400 mb-1.5">Your Roster Injury Watch</div>
+                  <div className="divide-y divide-slate-800/80">
+                    {myRosterNews.injuryHits.map((h) => (
+                      <div key={h.id} className="py-1.5 flex justify-between gap-2">
+                        <span className="text-white font-medium truncate">{h.name}</span>
+                        <span className="text-rose-400 font-mono shrink-0">{h.detail}</span>
+                      </div>
+                    ))}
                   </div>
-                )}
+                </div>
+              )}
+
+              {myRosterNews.trendingHits.length > 0 && (
+                <div>
+                  <div className="font-semibold text-sky-400 mb-1.5">Your Trending Players (24h)</div>
+                  <div className="divide-y divide-slate-800/80">
+                    {myRosterNews.trendingHits.map((n) => (
+                      <div key={n.id} className="py-1.5 flex justify-between gap-2">
+                        <span className="text-white font-medium truncate">{n.name}</span>
+                        <span className="text-sky-400 font-mono shrink-0">
+                          {n.count
+                            ? `${n.count.toLocaleString()} moves`
+                            : n.injury || (n.depthOrder ? `Depth #${n.depthOrder}` : "Trending")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="font-semibold text-emerald-400 mb-1.5">24h Sleeper Trending Adds</div>

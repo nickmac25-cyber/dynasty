@@ -5,7 +5,6 @@ import {
   analyzeWaivers,
   type WaiverAngle,
   type WaiverCandidate,
-  type WaiverMode,
 } from "../../lib/waiverEngine";
 
 const POS_COLOR: Record<string, string> = {
@@ -37,11 +36,12 @@ export function WaiverTab() {
     weeklyLoading,
     refreshWeeklyContext,
     refreshNews,
+    postureOverride,
+    setPostureOverride,
   } = useDynasty();
 
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
 
-  const [modeOverride, setModeOverride] = useState<WaiverMode>("auto");
   const [posFilter, setPosFilter] = useState<string>("ALL");
   const [angleFilter, setAngleFilter] = useState<WaiverAngle>("ALL");
   const [sortBy, setSortBy] = useState<"score" | "snaps" | "proj" | "val" | "adds">("score");
@@ -59,9 +59,9 @@ export function WaiverTab() {
       weekly: weeklyContext,
       news,
       playoffOdds,
-      modeOverride,
+      modeOverride: postureOverride,
     });
-  }, [me, teams, rosters, activeLeague, market, weeklyContext, news, playoffOdds, modeOverride]);
+  }, [me, teams, rosters, activeLeague, market, weeklyContext, news, playoffOdds, postureOverride]);
 
   const filteredCandidates = useMemo(() => {
     if (!analysis) return [];
@@ -103,9 +103,9 @@ export function WaiverTab() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setModeOverride(m)}
+                  onClick={() => setPostureOverride(m)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    modeOverride === m
+                    postureOverride === m
                       ? "bg-emerald-600 text-white"
                       : "text-slate-400 hover:text-white"
                   }`}

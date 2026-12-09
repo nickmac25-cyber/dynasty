@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Sparkles, Copy, Trash2 } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import { POS, projV, studAdj } from "../../lib/dynastyEngine";
+import { analyzeTeamPositionalRooms, evaluateTeamPosture } from "../../lib/leagueAnalysis";
 import type { TeamAsset } from "../../types/dynasty";
 
 const POS_COLOR: Record<string, string> = {
@@ -16,6 +17,9 @@ export function TradeCalculatorTab() {
   const {
     teams,
     viewRid,
+    activeLeague,
+    playoffOdds,
+    postureOverride,
     market,
     sideA,
     setSideA,
@@ -97,31 +101,29 @@ export function TradeCalculatorTab() {
     }
   }
 
+  const myPosture = useMemo(
+    () => (me ? evaluateTeamPosture(me, teams, playoffOdds, postureOverride) : null),
+    [me, teams, playoffOdds, postureOverride]
+  );
+
   const smartTargets = useMemo(() => {
     if (!me) return [];
-    const posAvg: Record<string, number> = {};
-    POS.forEach((p) => {
-      const vals = teams
-        .map((t) => t.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0))
-        .sort((a, b) => a - b);
-      posAvg[p] = vals[Math.floor(vals.length / 2)] || 1;
-    });
-    const myNeed = POS.map((p) => ({
-      pos: p,
-      ratio: me.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0) / posAvg[p],
-    })).sort((a, b) => a.ratio - b.ratio)[0].pos;
+    const numQbs = (market?.fmt.numQbs === 2 ? 2 : 1) as 1 | 2;
+    const myRooms = analyzeTeamPositionalRooms(me, teams, activeLeague, numQbs);
+    const myNeed = POS.map((p) => myRooms[p]).sort((a, b) => a.ratioToMedian - b.ratioToMedian)[0].pos;
 
     const cards: Array<{ partnerRid: number; partnerName: string; target: TeamAsset; pos: string }> = [];
     teams
       .filter((t) => t.rid !== me.rid)
       .forEach((t) => {
+        const oppRooms = analyzeTeamPositionalRooms(t, teams, activeLeague, numQbs);
         const group = t.byPos[myNeed].filter((x) => x.v >= 2200);
-        if (group.length >= 2) {
+        if (group.length >= 2 && oppRooms[myNeed].ratioToMedian >= 1.0) {
           cards.push({ partnerRid: t.rid, partnerName: t.name, target: group[1], pos: myNeed });
         }
       });
     return cards.slice(0, 6);
-  }, [me, teams]);
+  }, [me, teams, activeLeague, market?.fmt.numQbs]);
 
   const handleCopyPlainOffer = () => {
     const txt = `Trade Idea with ${partner?.name || "Partner"}:\n• I Send: ${
@@ -191,7 +193,10 @@ export function TradeCalculatorTab() {
       <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div>
-            <div className="text-xs text-slate-400 font-medium">Live Trade Analysis</div>
+            <div className="text-xs text-slate-400 font-medium">
+              Live Trade Analysis
+              {myPosture ? ` · Posture: ${myPosture.activeMode.toUpperCase()} (${myPosture.archetype})` : ""}
+            </div>
             <h2 className={`text-xl font-bold mt-0.5 ${verdictColor}`}>{verdict}</h2>
           </div>
           <div className="flex flex-wrap items-center gap-2">

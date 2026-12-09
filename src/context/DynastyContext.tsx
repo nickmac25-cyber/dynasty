@@ -17,9 +17,12 @@ import {
 } from "../lib/staticFallback";
 import {
   getLeagueAnnotations,
+  getLeaguePostureOverride,
   getSavedPreferences,
   saveLeagueAnnotations,
+  saveLeaguePostureOverride,
   savePreferences,
+  type PersistedPosture,
 } from "../lib/persistence";
 import type {
   CommandTabId,
@@ -32,6 +35,7 @@ import type {
   SleeperLeagueUser,
   SleeperNflState,
   SleeperRoster,
+  SleeperTransaction,
   SlimPlayer,
   TeamAsset,
   TeamData,
@@ -72,6 +76,12 @@ interface DynastyContextValue {
   setWorkspace: (w: WorkspaceId) => void;
   commandTab: CommandTabId;
   setCommandTab: (t: CommandTabId) => void;
+  navigateTo: (w: WorkspaceId, tab?: CommandTabId) => void;
+  postureOverride: PersistedPosture;
+  setPostureOverride: (mode: PersistedPosture) => void;
+  leagueTransactions: SleeperTransaction[];
+  transactionsLoading: boolean;
+  loadLeagueTransactions: (force?: boolean) => Promise<void>;
   sideA: TeamAsset[];
   setSideA: React.Dispatch<React.SetStateAction<TeamAsset[]>>;
   sideB: TeamAsset[];
@@ -130,6 +140,9 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
 
   const [workspace, setWorkspace] = useState<WorkspaceId>("command");
   const [commandTab, setCommandTab] = useState<CommandTabId>("todo");
+  const [postureOverride, setPostureOverrideState] = useState<PersistedPosture>("auto");
+  const [transactionsByLeague, setTransactionsByLeague] = useState<Record<string, SleeperTransaction[]>>({});
+  const [transactionsLoading, setTransactionsLoading] = useState<boolean>(false);
 
   const [sideA, setSideA] = useState<TeamAsset[]>([]);
   const [sideB, setSideB] = useState<TeamAsset[]>([]);
@@ -204,6 +217,21 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     [activeLeague]
   );
 
+  const navigateTo = useCallback((w: WorkspaceId, tab?: CommandTabId) => {
+    setWorkspace(w);
+    if (w === "command" && tab) setCommandTab(tab);
+  }, []);
+
+  const setPostureOverride = useCallback(
+    (mode: PersistedPosture) => {
+      setPostureOverrideState(mode);
+      if (activeLeague?.league_id) {
+        saveLeaguePostureOverride(activeLeague.league_id, mode);
+      }
+    },
+    [activeLeague?.league_id]
+  );
+
   const loadTradeIntoCalculator = useCallback(
     (giveAssets: TeamAsset[], getAssets: TeamAsset[], oppRid?: number) => {
       setSideA(giveAssets);
@@ -222,6 +250,7 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
       setStatusText(`Syncing ${lg.name} rosters, traded picks, market feeds & schedule odds...`);
       savePreferences({ leagueId: lg.league_id });
       setAnnotations(getLeagueAnnotations(lg.league_id));
+      setPostureOverrideState(getLeaguePostureOverride(lg.league_id));
 
       try {
         const rosterPos = lg.roster_positions || [];
@@ -438,6 +467,37 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     void loadWeeklyForWeek(selectedWeek, false);
   }, [activeLeague, selectedWeek, loadWeeklyForWeek]);
 
+  const txCacheRef = useRef<Record<string, SleeperTransaction[]>>({});
+  useEffect(() => {
+    txCacheRef.current = transactionsByLeague;
+  }, [transactionsByLeague]);
+
+  const loadLeagueTransactions = useCallback(
+    async (force = false) => {
+      if (!activeLeague) return;
+      const lid = activeLeague.league_id;
+      if (!force && txCacheRef.current[lid]) return;
+      setTransactionsLoading(true);
+      try {
+        const reqs: Promise<SleeperTransaction[]>[] = [];
+        for (let w = 1; w <= 18; w++) {
+          reqs.push(
+            fetchJson<SleeperTransaction[]>(`${SL}/league/${lid}/transactions/${w}`).catch(() => [])
+          );
+        }
+        const weeks = await Promise.all(reqs);
+        const completed = weeks
+          .flat()
+          .filter((tx) => tx.type === "trade" && tx.status === "complete")
+          .sort((a, b) => b.status_updated - a.status_updated);
+        setTransactionsByLeague((prev) => ({ ...prev, [lid]: completed }));
+      } finally {
+        setTransactionsLoading(false);
+      }
+    },
+    [activeLeague]
+  );
+
   // Auto-resume saved Sleeper user once on initial mount
   const didAutoSync = useRef(false);
   useEffect(() => {
@@ -446,6 +506,8 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
       void syncByUsername(initialPrefs.user, initialPrefs.season);
     }
   }, [initialPrefs.user, initialPrefs.season, syncByUsername]);
+
+  const leagueTransactions = activeLeague ? transactionsByLeague[activeLeague.league_id] || [] : [];
 
   const value: DynastyContextValue = {
     usernameInput,
@@ -473,6 +535,12 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     setWorkspace,
     commandTab,
     setCommandTab,
+    navigateTo,
+    postureOverride,
+    setPostureOverride,
+    leagueTransactions,
+    transactionsLoading,
+    loadLeagueTransactions,
     sideA,
     setSideA,
     sideB,

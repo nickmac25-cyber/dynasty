@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Send, RotateCcw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import { POS } from "../../lib/dynastyEngine";
+import { evaluateTeamPosture } from "../../lib/leagueAnalysis";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -27,10 +28,14 @@ export function AiAdvisorTab() {
     annotations,
     weights,
     updateWeights,
+    postureOverride,
     showToast,
   } = useDynasty();
 
   const [draftWeights, setDraftWeights] = useState<[number, number, number, number, number, number]>(weights);
+  useEffect(() => {
+    setDraftWeights(weights);
+  }, [weights]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
@@ -41,9 +46,7 @@ export function AiAdvisorTab() {
   const leagueContext = useMemo(() => {
     if (!me || !activeLeague || !market) return "";
     const myOdds = playoffOdds.find((o) => o.rid === me.rid);
-    const ranked = [...teams].sort((a, b) => b.totalV - a.totalV);
-    const myRank = ranked.findIndex((t) => t.rid === me.rid) + 1;
-    const starterRank = [...teams].sort((a, b) => b.starterV - a.starterV).findIndex((t) => t.rid === me.rid) + 1;
+    const posture = evaluateTeamPosture(me, teams, playoffOdds, postureOverride);
 
     const blockNames = me.assets
       .filter((a) => annotations.tradeBlockIds.includes(a.id))
@@ -76,7 +79,7 @@ export function AiAdvisorTab() {
       `League: ${activeLeague.name} (${market.fmt.teams} teams, ${market.fmt.numQbs === 2 ? "Superflex" : "1QB"}, ${
         market.fmt.ppr
       } PPR, TEP +${market.fmt.tep})`,
-      `My Team: ${me.name} | Record ${me.wins}-${me.losses} | Total Rank #${myRank}/${teams.length} | Starter Rank #${starterRank}/${teams.length} | Weighted Age ${me.wAge.toFixed(1)}y`,
+      `My Team: ${me.name} | Record ${me.wins}-${me.losses} | Posture: ${posture.activeMode.toUpperCase()} (${posture.archetype}) | Total Rank #${posture.totalRank}/${teams.length} | Starter Rank #${posture.starterRank}/${teams.length} | Weighted Age ${me.wAge.toFixed(1)}y`,
       myOdds
         ? `Monte Carlo Playoff Odds: ${myOdds.playoffPct}% Playoffs | ${myOdds.champPct}% Title | Expected Wins ${myOdds.expectedWins.toFixed(1)}`
         : "",
@@ -88,7 +91,7 @@ export function AiAdvisorTab() {
     ]
       .filter(Boolean)
       .join("\n");
-  }, [me, activeLeague, market, playoffOdds, teams, annotations]);
+  }, [me, activeLeague, market, playoffOdds, teams, annotations, postureOverride]);
 
   const sendMessage = async (promptText: string) => {
     const trimmed = promptText.trim();

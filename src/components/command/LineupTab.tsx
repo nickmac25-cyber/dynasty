@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import { fetchJson } from "../../lib/dynastyEngine";
 import { getSavedPreferences, savePreferences } from "../../lib/persistence";
+import { evaluateTeamPosture } from "../../lib/leagueAnalysis";
 import {
   evaluateStartSit,
   type EvaluatedPlayer,
@@ -43,11 +44,17 @@ export function LineupTab() {
     weeklyLoading,
     weeklyError,
     weekMatchups,
+    playoffOdds,
+    postureOverride,
     refreshWeeklyContext,
     showToast,
   } = useDynasty();
 
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
+  const posture = useMemo(
+    () => (me ? evaluateTeamPosture(me, teams, playoffOdds, postureOverride) : null),
+    [me, teams, playoffOdds, postureOverride]
+  );
 
   const [strategy, setStrategy] = useState<LineupStrategy | "auto">("auto");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -340,7 +347,8 @@ export function LineupTab() {
                   : "—"}
               </div>
               <div className="text-xs text-slate-500 mt-0.5">
-                Active mode: {analysis.strategy}
+                Lineup: {analysis.strategy}
+                {posture ? ` · Posture: ${posture.activeMode}` : ""}
               </div>
             </div>
             <div>
@@ -385,8 +393,8 @@ export function LineupTab() {
                         {sw.sit && <span className="text-slate-400 font-normal"> over {sw.sit.asset.name}</span>}
                       </div>
                       <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums shrink-0">
-                        {sw.projEdge >= 0 ? "+" : ""}
-                        {sw.projEdge.toFixed(1)} proj
+                        {sw.evEdge >= 0 ? "+" : ""}
+                        {sw.evEdge.toFixed(1)} EV
                       </span>
                     </div>
                     <p className="text-xs text-slate-400 leading-relaxed">{sw.why}</p>

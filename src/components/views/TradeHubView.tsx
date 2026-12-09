@@ -1,17 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
-import { fetchJson, POS, SL } from "../../lib/dynastyEngine";
-import type { Position } from "../../types/dynasty";
-
-interface SleeperTransaction {
-  transaction_id: string;
-  type: string;
-  status: string;
-  status_updated: number;
-  roster_ids?: number[];
-  adds?: Record<string, number>;
-  draft_picks?: Array<{ season: string; round: number; owner_id: number }>;
-}
+import { POS } from "../../lib/dynastyEngine";
+import { analyzeTeamPositionalRooms, evaluateTeamPosture } from "../../lib/leagueAnalysis";
 
 interface GradedTrade {
   id: string;
@@ -26,58 +17,41 @@ interface GradedTrade {
 }
 
 export function TradeHubView() {
-  const { activeLeague, teams, viewRid, market, loadTradeIntoCalculator } = useDynasty();
+  const {
+    activeLeague,
+    teams,
+    viewRid,
+    market,
+    playoffOdds,
+    postureOverride,
+    leagueTransactions,
+    transactionsLoading,
+    loadLeagueTransactions,
+    loadTradeIntoCalculator,
+  } = useDynasty();
   const [tab, setTab] = useState<"match" | "grades">("match");
   const [teamFilter, setTeamFilter] = useState<string>("ALL");
-  const [tradesRaw, setTradesRaw] = useState<SleeperTransaction[]>([]);
-  const [loadingTrades, setLoadingTrades] = useState<boolean>(false);
 
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
 
   useEffect(() => {
     if (!activeLeague) return;
-    let cancelled = false;
-    setLoadingTrades(true);
-    const reqs: Promise<SleeperTransaction[]>[] = [];
-    for (let w = 1; w <= 18; w++) {
-      reqs.push(
-        fetchJson<SleeperTransaction[]>(`${SL}/league/${activeLeague.league_id}/transactions/${w}`).catch(
-          () => []
-        )
-      );
-    }
-    Promise.all(reqs)
-      .then((weeks) => {
-        if (cancelled) return;
-        const completed = weeks
-          .flat()
-          .filter((tx) => tx.type === "trade" && tx.status === "complete")
-          .sort((a, b) => b.status_updated - a.status_updated);
-        setTradesRaw(completed);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingTrades(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeLeague]);
+    void loadLeagueTransactions(false);
+  }, [activeLeague, loadLeagueTransactions]);
+
+  const myPosture = useMemo(
+    () => (me ? evaluateTeamPosture(me, teams, playoffOdds, postureOverride) : null),
+    [me, teams, playoffOdds, postureOverride]
+  );
 
   const matchAnalysis = useMemo(() => {
     if (!me || !teams.length) return null;
-    const med: Record<Position, number> = { QB: 1, RB: 1, WR: 1, TE: 1 };
-    POS.forEach((p) => {
-      const scores = teams
-        .map((t) => t.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0))
-        .sort((a, b) => a - b);
-      med[p] = scores[Math.floor(scores.length / 2)] || 1;
-    });
+    const numQbs = (market?.fmt.numQbs === 2 ? 2 : 1) as 1 | 2;
+    const myRooms = analyzeTeamPositionalRooms(me, teams, activeLeague, numQbs);
 
     const myStatus = POS.map((p) => {
-      const score = me.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0);
-      const ratio = score / med[p];
-      const tag = ratio >= 1.15 ? "SURPLUS" : ratio <= 0.85 ? "NEED" : "NEUTRAL";
-      return { pos: p, score, ratio, tag };
+      const m = myRooms[p];
+      return { pos: p, score: m.top2Score, ratio: m.ratioToMedian, tag: m.tag };
     });
 
     const surplusPos = myStatus.filter((s) => s.tag === "SURPLUS").map((s) => s.pos);
@@ -90,12 +64,9 @@ export function TradeHubView() {
     const matches = teams
       .filter((t) => t.rid !== me.rid)
       .map((opp) => {
-        const oppNeeds = POS.filter(
-          (p) => opp.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0) / med[p] <= 0.92
-        );
-        const oppSurplus = POS.filter(
-          (p) => opp.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0) / med[p] >= 1.08
-        );
+        const oppRooms = analyzeTeamPositionalRooms(opp, teams, activeLeague, numQbs);
+        const oppNeeds = POS.filter((p) => oppRooms[p].ratioToMedian <= 0.92);
+        const oppSurplus = POS.filter((p) => oppRooms[p].ratioToMedian >= 1.08);
         const fitGet = activeNeeds.find((p) => oppSurplus.includes(p)) || activeNeeds[0];
         const fitGive = activeSurplus.find((p) => oppNeeds.includes(p)) || activeSurplus[0];
 
@@ -115,7 +86,7 @@ export function TradeHubView() {
       .sort((a, b) => Number(b.mutual) - Number(a.mutual));
 
     return { myStatus, matches };
-  }, [me, teams]);
+  }, [me, teams, activeLeague, market?.fmt.numQbs]);
 
   const { gradedTrades, savvyBoard } = useMemo(() => {
     if (!market) return { gradedTrades: [] as GradedTrade[], savvyBoard: [] as Array<{ name: string; net: number; count: number }> };
@@ -125,7 +96,7 @@ export function TradeHubView() {
       netByRid[t.rid] = { name: t.name, net: 0, count: 0 };
     });
 
-    const graded: GradedTrade[] = tradesRaw.map((tx) => {
+    const graded: GradedTrade[] = leagueTransactions.map((tx) => {
       const sides = (tx.roster_ids || []).map((rid) => {
         const gained: Array<{ name: string; v: number }> = [];
         Object.entries(tx.adds || {}).forEach(([sid, toRid]) => {
@@ -170,7 +141,7 @@ export function TradeHubView() {
       .sort((a, b) => b.net - a.net);
 
     return { gradedTrades: graded, savvyBoard: savvy };
-  }, [tradesRaw, market, teams]);
+  }, [leagueTransactions, market, teams]);
 
   const filteredTrades = useMemo(() => {
     if (teamFilter === "ALL") return gradedTrades;
@@ -186,7 +157,8 @@ export function TradeHubView() {
         <div>
           <h1 className="text-xl font-bold text-white">Trade Hub &amp; Historical Grades</h1>
           <p className="text-xs text-slate-400">
-            Positional surplus matchmaking with one-click calculator handoff and hindsight trade ledger.
+            Positional surplus matchmaking with one-click calculator handoff and hindsight trade ledger
+            {myPosture ? ` · Posture: ${myPosture.activeMode.toUpperCase()}` : ""}.
           </p>
         </div>
         <div className="flex gap-2">
@@ -307,11 +279,24 @@ export function TradeHubView() {
       ) : (
         <div className="space-y-6">
           <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
-            <h2 className="text-sm font-bold text-white mb-1">Manager Trade Savvy Leaderboard</h2>
-            <p className="text-xs text-slate-400 mb-4">
-              Evaluates every completed trade this season using today&apos;s live 6-source values.
-            </p>
-            {loadingTrades ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div>
+                <h2 className="text-sm font-bold text-white mb-0.5">Manager Trade Savvy Leaderboard</h2>
+                <p className="text-xs text-slate-400">
+                  Evaluates every completed trade this season using today&apos;s live 6-source values.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadLeagueTransactions(true)}
+                disabled={transactionsLoading}
+                className="inline-flex items-center gap-1.5 text-xs bg-[#090d16] hover:bg-slate-800 border border-slate-700 text-slate-300 px-3 py-1.5 rounded-lg cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${transactionsLoading ? "animate-spin" : ""}`} />
+                <span>{transactionsLoading ? "Syncing..." : "Refresh Trades"}</span>
+              </button>
+            </div>
+            {transactionsLoading && gradedTrades.length === 0 ? (
               <div className="text-xs text-slate-400">Loading league transaction history...</div>
             ) : savvyBoard.length === 0 ? (
               <div className="text-xs text-slate-500">No completed trades logged yet this season.</div>

@@ -1,120 +1,67 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
-import { calcOptimalStarters } from "../../lib/dynastyEngine";
-import type { TeamAsset, TeamData } from "../../types/dynasty";
-
-interface FoundDeal {
-  opp: TeamData;
-  give: TeamAsset[];
-  get: TeamAsset[];
-  gain: number;
-  tag: "1-for-1" | "2-for-1";
-  blockBoost: boolean;
-}
+import { findSmartTrades, type TradeScanFilter } from "../../lib/tradeEngine";
 
 export function TradeFinderTab() {
-  const { teams, viewRid, activeLeague, annotations, loadTradeIntoCalculator } = useDynasty();
-  const [mode, setMode] = useState<"all" | "2for1" | "1for1">("all");
+  const {
+    teams,
+    viewRid,
+    activeLeague,
+    playoffOdds,
+    annotations,
+    nflState,
+    selectedWeek,
+    postureOverride,
+    loadTradeIntoCalculator,
+  } = useDynasty();
+
+  const [mode, setMode] = useState<TradeScanFilter>("all");
   const [respectBlock, setRespectBlock] = useState<boolean>(true);
-  const [hasScanned, setHasScanned] = useState<boolean>(false);
+  const [hasScanned, setHasScanned] = useState<boolean>(true);
 
   const me = useMemo(() => teams.find((t) => t.rid === viewRid) || teams[0], [teams, viewRid]);
 
-  const deals = useMemo<FoundDeal[]>(() => {
-    if (!hasScanned || !me || !activeLeague) return [];
-    const rosterPos = activeLeague.roster_positions;
-    const myBase = calcOptimalStarters(me.playersOnly, rosterPos).total;
-    const untouchables = new Set(annotations.untouchableIds);
-    const tradeBlock = new Set(annotations.tradeBlockIds);
-    const targets = new Set(annotations.targetIds);
+  const scanResult = useMemo(() => {
+    if (!hasScanned || !me || !activeLeague) return null;
+    return findSmartTrades({
+      me,
+      teams,
+      league: activeLeague,
+      playoffOdds,
+      annotations,
+      nflState,
+      selectedWeek,
+      postureOverride,
+      filter: mode,
+      respectUntouchables: respectBlock,
+      ignoreDeadline: true,
+    });
+  }, [
+    hasScanned,
+    me,
+    activeLeague,
+    teams,
+    playoffOdds,
+    annotations,
+    nflState,
+    selectedWeek,
+    postureOverride,
+    mode,
+    respectBlock,
+  ]);
 
-    const found: FoundDeal[] = [];
-    teams
-      .filter((t) => t.rid !== me.rid)
-      .forEach((opp) => {
-        const oppBase = calcOptimalStarters(opp.playersOnly, rosterPos).total;
-        const myPool = me.assets
-          .filter((a) => a.v >= 1200 && (!respectBlock || !untouchables.has(a.id)))
-          .sort((a, b) => Number(tradeBlock.has(b.id)) - Number(tradeBlock.has(a.id)) || b.v - a.v)
-          .slice(0, 12);
-        const oppPool = opp.playersOnly
-          .filter((a) => a.v >= 2000)
-          .sort((a, b) => Number(targets.has(b.id)) - Number(targets.has(a.id)) || b.v - a.v)
-          .slice(0, 10);
-
-        if (mode === "all" || mode === "1for1") {
-          myPool.forEach((a) => {
-            oppPool.forEach((b) => {
-              if (a.pos === b.pos) return;
-              const diff = Math.abs(a.v - b.v) / Math.max(a.v, b.v, 1);
-              if (diff <= 0.12) {
-                const myNew = calcOptimalStarters(
-                  [...me.playersOnly.filter((x) => x.id !== a.id), b],
-                  rosterPos
-                ).total;
-                const oppNew = calcOptimalStarters(
-                  [...opp.playersOnly.filter((x) => x.id !== b.id), a],
-                  rosterPos
-                ).total;
-                if (myNew > myBase && oppNew >= oppBase - 150) {
-                  found.push({
-                    opp,
-                    give: [a],
-                    get: [b],
-                    gain: myNew - myBase,
-                    tag: "1-for-1",
-                    blockBoost: tradeBlock.has(a.id) || targets.has(b.id),
-                  });
-                }
-              }
-            });
-          });
-        }
-
-        if (mode === "all" || mode === "2for1") {
-          for (let i = 0; i < myPool.length; i++) {
-            for (let j = i + 1; j < myPool.length; j++) {
-              const sumGive = myPool[i].v + myPool[j].v;
-              oppPool.forEach((b) => {
-                const diff = Math.abs(sumGive - b.v) / Math.max(sumGive, b.v, 1);
-                if (diff <= 0.12) {
-                  const myNew = calcOptimalStarters(
-                    [...me.playersOnly.filter((x) => x.id !== myPool[i].id && x.id !== myPool[j].id), b],
-                    rosterPos
-                  ).total;
-                  if (myNew > myBase + 200) {
-                    found.push({
-                      opp,
-                      give: [myPool[i], myPool[j]],
-                      get: [b],
-                      gain: myNew - myBase,
-                      tag: "2-for-1",
-                      blockBoost:
-                        tradeBlock.has(myPool[i].id) ||
-                        tradeBlock.has(myPool[j].id) ||
-                        targets.has(b.id),
-                    });
-                  }
-                }
-              });
-            }
-          }
-        }
-      });
-
-    return found.sort(
-      (a, b) => Number(b.blockBoost) - Number(a.blockBoost) || b.gain - a.gain
-    );
-  }, [hasScanned, me, activeLeague, teams, mode, respectBlock, annotations]);
+  const deals = scanResult?.deals || [];
 
   return (
     <div className="space-y-5">
       <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-bold text-white">Automated Lineup-Upgrade Trade Finder</h2>
+          <h2 className="text-lg font-bold text-white">Posture-Aware Trade Finder</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Scans 1-for-1 and 2-for-1 deals using position-locked optimal starters within ±12% market value.
+            {scanResult
+              ? `Posture: ${scanResult.posture.toUpperCase()} · ${scanResult.deadline.label}`
+              : "Finds contender pick deals, rebuilder vet-to-pick pivots, and mutually beneficial starter upgrades."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -129,12 +76,14 @@ export function TradeFinderTab() {
           </label>
           <select
             value={mode}
-            onChange={(e) => setMode(e.target.value as "all" | "2for1" | "1for1")}
+            onChange={(e) => setMode(e.target.value as TradeScanFilter)}
             className="bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
           >
-            <option value="all">All Fair Upgrades (±12%)</option>
-            <option value="2for1">2-for-1 Stud Consolidations</option>
-            <option value="1for1">1-for-1 Positional Swaps</option>
+            <option value="all">All Posture-Fit Deals</option>
+            <option value="picks">Draft Pick Deals</option>
+            <option value="youth">Youth Pivots (≤24y)</option>
+            <option value="2for1">2-for-1 Consolidations</option>
+            <option value="1for1">1-for-1 Starter Swaps</option>
           </select>
           <button
             type="button"
@@ -142,18 +91,24 @@ export function TradeFinderTab() {
             className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer"
           >
             <Search className="w-3.5 h-3.5" />
-            <span>Scan League</span>
+            <span>Rescan League</span>
           </button>
         </div>
       </section>
 
+      {scanResult?.deadline.state === "passed" && (
+        <div className="bg-[#111827] border border-amber-500/40 rounded-xl px-4 py-3 text-xs text-amber-300">
+          Your league&apos;s regular-season trade deadline (Week {scanResult.deadline.tradeDeadlineWeek}) has passed. Showing scenarios for offseason / prep planning.
+        </div>
+      )}
+
       {!hasScanned ? (
         <div className="bg-[#111827] border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-          Click <span className="text-white font-semibold">Scan League</span> to evaluate optimal-starter upgrades across all teams.
+          Click <span className="text-white font-semibold">Rescan League</span> to evaluate deals across all teams.
         </div>
       ) : deals.length === 0 ? (
         <div className="bg-[#111827] border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-          No ±12% starter-improving deals found with the current filter settings.
+          No fair-market deals matched your active posture and filter settings. Try switching the trade filter or posture mode in Things To Do.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -163,15 +118,18 @@ export function TradeFinderTab() {
               className="bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-4"
             >
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-white">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-white truncate">
                     {d.tag} · {d.opp.name}
                     {d.blockBoost ? " · Block Match" : ""}
                   </span>
-                  <span className="font-mono font-bold text-emerald-400">
-                    +{d.gain.toLocaleString()} Starter Gain
+                  <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                    {d.starterGain > 0
+                      ? `+${d.starterGain.toLocaleString()} Starter Gain`
+                      : `+${d.oppStarterGain.toLocaleString()} Opp Fit`}
                   </span>
                 </div>
+                <div className="text-xs text-slate-400">{d.angle}</div>
                 <div className="text-xs text-rose-300">
                   Send:{" "}
                   <span className="font-semibold text-white">
@@ -184,6 +142,9 @@ export function TradeFinderTab() {
                     {d.get.map((x) => `${x.name} (${x.v.toLocaleString()})`).join(" + ")}
                   </span>
                 </div>
+                {d.proof[0] && (
+                  <p className="text-xs text-slate-400 leading-relaxed pt-1">{d.proof[1] || d.proof[0]}</p>
+                )}
               </div>
               <button
                 type="button"

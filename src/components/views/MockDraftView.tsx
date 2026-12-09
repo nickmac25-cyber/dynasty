@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDynasty } from "../../context/DynastyContext";
 import { POS, PROSPECT_CLASSES } from "../../lib/dynastyEngine";
+import { analyzeTeamPositionalRooms } from "../../lib/leagueAnalysis";
 import type { Position } from "../../types/dynasty";
 
 interface MockSlot {
@@ -60,24 +61,18 @@ export function MockDraftView() {
 
   const enrichedTeams = useMemo(() => {
     if (!teams.length) return [];
-    const med: Record<Position, number> = { QB: 1, RB: 1, WR: 1, TE: 1 };
-    POS.forEach((p) => {
-      const scores = teams
-        .map((t) => t.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0))
-        .sort((a, b) => a - b);
-      med[p] = scores[Math.floor(scores.length / 2)] || 1;
-    });
-
+    const numQbs = (market?.fmt.numQbs === 2 ? 2 : 1) as 1 | 2;
     return teams.map((t) => {
-      const needMult: Record<Position, number> = { QB: 1, RB: 1, WR: 1, TE: 1 };
-      POS.forEach((p) => {
-        const sc = t.byPos[p].slice(0, 2).reduce((s, x) => s + x.v, 0);
-        const ratio = sc / med[p];
-        needMult[p] = ratio < 0.72 ? 1.26 : ratio < 0.92 ? 1.12 : ratio > 1.2 ? 0.88 : 1.0;
-      });
+      const rooms = analyzeTeamPositionalRooms(t, teams, activeLeague, numQbs);
+      const needMult: Record<Position, number> = {
+        QB: rooms.QB.mockNeedMult,
+        RB: rooms.RB.mockNeedMult,
+        WR: rooms.WR.mockNeedMult,
+        TE: rooms.TE.mockNeedMult,
+      };
       return { ...t, needMult };
     });
-  }, [teams]);
+  }, [teams, activeLeague, market?.fmt.numQbs]);
 
   const rebuildDraft = useCallback(() => {
     if (!activeLeague || !market || !enrichedTeams.length) return;
@@ -172,22 +167,20 @@ export function MockDraftView() {
 
   const makePick = useCallback(
     (prospectId: string) => {
-      setSlots((prevSlots) => {
-        const curSlot = prevSlots[cursor];
-        if (!curSlot) return prevSlots;
-        const chosen = pool.find((p) => p.id === prospectId && !p.drafted);
-        if (!chosen) return prevSlots;
+      const curSlot = slots[cursor];
+      if (!curSlot || curSlot.player) return;
+      const chosen = pool.find((p) => p.id === prospectId && !p.drafted);
+      if (!chosen) return;
 
-        setPool((prevPool) =>
-          prevPool.map((p) => (p.id === prospectId ? { ...p, drafted: true } : p))
-        );
-        const next = [...prevSlots];
-        next[cursor] = { ...curSlot, player: chosen };
-        setCursor((c) => c + 1);
-        return next;
-      });
+      setPool((prevPool) =>
+        prevPool.map((p) => (p.id === prospectId ? { ...p, drafted: true } : p))
+      );
+      setSlots((prevSlots) =>
+        prevSlots.map((s, idx) => (idx === cursor ? { ...s, player: chosen } : s))
+      );
+      setCursor((c) => c + 1);
     },
-    [cursor, pool]
+    [slots, cursor, pool]
   );
 
   const pickBestForTeam = useCallback(
@@ -261,17 +254,33 @@ export function MockDraftView() {
     setCursor(prevIdx);
   };
 
-  const handleSwapPicks = () => {
-    const mySlot = slots[tradeMyIdx];
-    const tgSlot = slots[tradeTargetIdx];
+  const myTeam = enrichedTeams.find((t) => t.rid === viewRid);
+  const mySlots = slots.filter((s) => s.isMine);
+  const unmadeMine = slots.filter((s) => s.isMine && !s.player);
+  const unmadeOthers = slots.filter((s) => !s.isMine && !s.player);
+
+  const effectiveTradeMyIdx = unmadeMine.some((s) => s.index === tradeMyIdx)
+    ? tradeMyIdx
+    : unmadeMine[0]?.index ?? -1;
+  const effectiveTradeTargetIdx = unmadeOthers.some((s) => s.index === tradeTargetIdx)
+    ? tradeTargetIdx
+    : unmadeOthers[0]?.index ?? -1;
+
+  const myPickObj = effectiveTradeMyIdx >= 0 ? slots[effectiveTradeMyIdx] : undefined;
+  const tgPickObj = effectiveTradeTargetIdx >= 0 ? slots[effectiveTradeTargetIdx] : undefined;
+  const swapGap = myPickObj && tgPickObj ? Math.abs(myPickObj.pickVal - tgPickObj.pickVal) : 0;
+
+  const handleSwapEffectivePicks = () => {
+    const mySlot = myPickObj;
+    const tgSlot = tgPickObj;
     if (!mySlot || !tgSlot || mySlot.index === tgSlot.index) return;
     if (mySlot.player || tgSlot.player) {
       showToast("Can only swap unmade picks.", "info");
       return;
     }
     setSlots((prev) =>
-      prev.map((s, idx) => {
-        if (idx === tradeMyIdx) {
+      prev.map((s) => {
+        if (s.index === mySlot.index) {
           return {
             ...s,
             ownerRid: tgSlot.ownerRid,
@@ -280,7 +289,7 @@ export function MockDraftView() {
             isTraded: true,
           };
         }
-        if (idx === tradeTargetIdx) {
+        if (s.index === tgSlot.index) {
           return {
             ...s,
             ownerRid: mySlot.ownerRid,
@@ -306,15 +315,6 @@ export function MockDraftView() {
         (!q || p.name.toLowerCase().includes(q))
     );
   }, [pool, posFilter, search]);
-
-  const myTeam = enrichedTeams.find((t) => t.rid === viewRid);
-  const mySlots = slots.filter((s) => s.isMine);
-  const unmadeMine = slots.filter((s) => s.isMine && !s.player);
-  const unmadeOthers = slots.filter((s) => !s.isMine && !s.player);
-
-  const myPickObj = slots[tradeMyIdx];
-  const tgPickObj = slots[tradeTargetIdx];
-  const swapGap = myPickObj && tgPickObj ? Math.abs(myPickObj.pickVal - tgPickObj.pickVal) : 0;
 
   return (
     <div className="space-y-5">
@@ -610,29 +610,39 @@ export function MockDraftView() {
             <label className="block text-slate-400">
               Your Pick
               <select
-                value={tradeMyIdx}
+                value={effectiveTradeMyIdx}
+                disabled={unmadeMine.length === 0}
                 onChange={(e) => setTradeMyIdx(Number(e.target.value))}
-                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
               >
-                {unmadeMine.map((s) => (
-                  <option key={s.index} value={s.index}>
-                    {s.label} ({s.pickVal.toLocaleString()})
-                  </option>
-                ))}
+                {unmadeMine.length === 0 ? (
+                  <option value={-1}>No unmade picks left</option>
+                ) : (
+                  unmadeMine.map((s) => (
+                    <option key={s.index} value={s.index}>
+                      {s.label} ({s.pickVal.toLocaleString()})
+                    </option>
+                  ))
+                )}
               </select>
             </label>
             <label className="block text-slate-400">
               Target Pick
               <select
-                value={tradeTargetIdx}
+                value={effectiveTradeTargetIdx}
+                disabled={unmadeOthers.length === 0}
                 onChange={(e) => setTradeTargetIdx(Number(e.target.value))}
-                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
               >
-                {unmadeOthers.map((s) => (
-                  <option key={s.index} value={s.index}>
-                    {s.label} · {s.ownerName} ({s.pickVal.toLocaleString()})
-                  </option>
-                ))}
+                {unmadeOthers.length === 0 ? (
+                  <option value={-1}>No unmade rival picks left</option>
+                ) : (
+                  unmadeOthers.map((s) => (
+                    <option key={s.index} value={s.index}>
+                      {s.label} · {s.ownerName} ({s.pickVal.toLocaleString()})
+                    </option>
+                  ))
+                )}
               </select>
             </label>
             {myPickObj && tgPickObj && (
@@ -646,7 +656,7 @@ export function MockDraftView() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleSwapPicks}
+                  onClick={handleSwapEffectivePicks}
                   className="w-full bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 py-1.5 rounded-lg font-semibold cursor-pointer"
                 >
                   Simulate Pick Swap

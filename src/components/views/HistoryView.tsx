@@ -22,6 +22,7 @@ interface CareerRow {
 export function HistoryView() {
   const { activeLeague } = useDynasty();
   const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const [champs, setChamps] = useState<ChampEntry[]>([]);
   const [career, setCareer] = useState<CareerRow[]>([]);
 
@@ -31,63 +32,79 @@ export function HistoryView() {
 
     async function load() {
       setLoading(true);
-      const chain: SleeperLeague[] = [];
-      let cur: SleeperLeague | null = activeLeague;
-      while (cur && chain.length < 12) {
-        chain.push(cur);
-        if (!cur.previous_league_id || cur.previous_league_id === "0") break;
-        cur = await fetchJson<SleeperLeague>(`${SL}/league/${cur.previous_league_id}`).catch(
-          () => null
-        );
-      }
+      setError(null);
+      try {
+        const chain: SleeperLeague[] = [];
+        let cur: SleeperLeague | null = activeLeague;
+        while (cur && chain.length < 12) {
+          chain.push(cur);
+          if (!cur.previous_league_id || cur.previous_league_id === "0") break;
+          cur = await fetchJson<SleeperLeague>(`${SL}/league/${cur.previous_league_id}`).catch(
+            () => null
+          );
+        }
 
-      const careerMap: Record<string, CareerRow> = {};
-      const trophyList: ChampEntry[] = [];
+        const careerMap: Record<string, CareerRow> = {};
+        const trophyList: ChampEntry[] = [];
 
-      for (const lg of chain) {
-        const [rosters, users, winners] = await Promise.all([
-          fetchJson<SleeperRoster[]>(`${SL}/league/${lg.league_id}/rosters`),
-          fetchJson<SleeperLeagueUser[]>(`${SL}/league/${lg.league_id}/users`),
-          fetchJson<Array<{ p?: number; w?: number }>>(`${SL}/league/${lg.league_id}/winners_bracket`).catch(
-            () => []
-          ),
-        ]);
+        for (const lg of chain) {
+          const [rosters, users, winners] = await Promise.all([
+            fetchJson<SleeperRoster[]>(`${SL}/league/${lg.league_id}/rosters`).catch(() => []),
+            fetchJson<SleeperLeagueUser[]>(`${SL}/league/${lg.league_id}/users`).catch(() => []),
+            fetchJson<Array<{ p?: number; w?: number }>>(
+              `${SL}/league/${lg.league_id}/winners_bracket`
+            ).catch(() => []),
+          ]);
 
-        const nameOf = (uid: string) => {
-          const u = users.find((x) => x.user_id === uid);
-          return u?.display_name || u?.metadata?.team_name || uid || "Unknown";
-        };
+          const nameOf = (uid: string) => {
+            const u = users.find((x) => x.user_id === uid);
+            return u?.display_name || u?.metadata?.team_name || uid || "Unknown";
+          };
 
-        const finalMatch = winners.find((m) => m.p === 1 && m.w);
-        const champRid = finalMatch?.w;
-        let champName = "In Progress";
+          const finalMatch = winners.find((m) => m.p === 1 && m.w);
+          const champRid = finalMatch?.w;
+          let champName = "In Progress";
 
-        rosters.forEach((r) => {
-          if (!r.owner_id) return;
-          const nm = nameOf(r.owner_id);
-          if (!careerMap[r.owner_id]) {
-            careerMap[r.owner_id] = { ownerId: r.owner_id, name: nm, seasons: 0, w: 0, l: 0, pts: 0, titles: 0 };
-          }
-          careerMap[r.owner_id].name = nm;
-          careerMap[r.owner_id].seasons++;
-          careerMap[r.owner_id].w += r.settings.wins || 0;
-          careerMap[r.owner_id].l += r.settings.losses || 0;
-          careerMap[r.owner_id].pts += r.settings.fpts || 0;
-          if (r.roster_id === champRid) {
-            careerMap[r.owner_id].titles++;
-            champName = nm;
-          }
-        });
+          rosters.forEach((r) => {
+            if (!r.owner_id) return;
+            const nm = nameOf(r.owner_id);
+            if (!careerMap[r.owner_id]) {
+              careerMap[r.owner_id] = {
+                ownerId: r.owner_id,
+                name: nm,
+                seasons: 0,
+                w: 0,
+                l: 0,
+                pts: 0,
+                titles: 0,
+              };
+            }
+            careerMap[r.owner_id].name = nm;
+            careerMap[r.owner_id].seasons++;
+            careerMap[r.owner_id].w += r.settings?.wins || 0;
+            careerMap[r.owner_id].l += r.settings?.losses || 0;
+            careerMap[r.owner_id].pts += r.settings?.fpts || 0;
+            if (r.roster_id === champRid) {
+              careerMap[r.owner_id].titles++;
+              champName = nm;
+            }
+          });
 
-        trophyList.push({ season: lg.season, leagueName: lg.name, champion: champName });
-      }
+          trophyList.push({ season: lg.season, leagueName: lg.name, champion: champName });
+        }
 
-      if (!cancelled) {
-        setChamps(trophyList);
-        setCareer(
-          Object.values(careerMap).sort((a, b) => b.titles - a.titles || b.w - a.w || b.pts - a.pts)
-        );
-        setLoading(false);
+        if (!cancelled) {
+          setChamps(trophyList);
+          setCareer(
+            Object.values(careerMap).sort((a, b) => b.titles - a.titles || b.w - a.w || b.pts - a.pts)
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load franchise history.");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
 
@@ -105,6 +122,12 @@ export function HistoryView() {
           Traces linked Sleeper seasons backward for career records, championships, and scoring totals.
         </p>
       </div>
+
+      {error && (
+        <div className="bg-[#111827] border border-rose-500/40 rounded-xl p-4 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
 
       {loading ? (
         <div className="bg-[#111827] border border-slate-800 rounded-xl p-6 text-xs text-slate-400">
@@ -144,15 +167,19 @@ export function HistoryView() {
                   return (
                     <tr key={row.ownerId} className="hover:bg-slate-800/30">
                       <td className="py-2.5 px-3 font-semibold text-white">{row.name}</td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-300">{row.seasons}</td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-200">
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-300 tabular-nums">
+                        {row.seasons}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-200 tabular-nums">
                         {row.w}-{row.l}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-sky-400">{pct}%</td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-400">
+                      <td className="py-2.5 px-3 text-right font-mono text-sky-400 tabular-nums">
+                        {pct}%
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-400 tabular-nums">
                         {row.titles}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-300">
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-300 tabular-nums">
                         {row.pts.toLocaleString()}
                       </td>
                     </tr>

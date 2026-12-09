@@ -337,3 +337,13 @@ export interface DismissedActionRecord {
   hardSuppressCount: number;
   lastReasonHash: string;
 }
+
+export interface SleeperTransaction {
+  transaction_id: string;
+  type: string;
+  status: string;
+  status_updated: number;
+  roster_ids?: number[];
+  adds?: Record<string, number>;
+  draft_picks?: Array<{ season: string; round: number; owner_id: number }>;
+}

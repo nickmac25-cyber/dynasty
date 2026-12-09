@@ -677,16 +677,16 @@ export function buildTeamsFromSleeper(
       TE: playersOnly.filter((p) => p.pos === "TE"),
     };
 
-    const fpts = (r.settings.fpts || 0) + (r.settings.fpts_decimal || 0) / 100;
-    const maxPf = (r.settings.ppts || 0) + (r.settings.ppts_decimal || 0) / 100;
+    const fpts = (r.settings?.fpts || 0) + (r.settings?.fpts_decimal || 0) / 100;
+    const maxPf = (r.settings?.ppts || 0) + (r.settings?.ppts_decimal || 0) / 100;
 
     return {
       rid: r.roster_id,
       ownerId: r.owner_id,
       name: tname(r.roster_id),
       avatar: tavatar(r.roster_id),
-      wins: r.settings.wins || 0,
-      losses: r.settings.losses || 0,
+      wins: r.settings?.wins || 0,
+      losses: r.settings?.losses || 0,
       fpts,
       maxPf,
       raw: r,

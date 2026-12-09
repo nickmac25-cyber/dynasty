@@ -1,4 +1,5 @@
 import { calcOptimalStarters, CLIFF, POS, projV } from "./dynastyEngine";
+import { analyzeTeamPositionalRooms, evaluateTeamPosture } from "./leagueAnalysis";
 import { scoreLeagueStats } from "./startSitEngine";
 import type {
   DvpTeamEntry,
@@ -109,79 +110,36 @@ export function analyzeWaivers(params: {
 }): WaiverLabAnalysis {
   const { me, teams, rosters, league, market, weekly, news, playoffOdds, modeOverride } = params;
 
-  // 1. Competitive Posture Detection
-  const myOdds = playoffOdds.find((o) => o.rid === me.rid);
-  const rankStart =
-    [...teams].sort((a, b) => b.starterV - a.starterV).findIndex((t) => t.rid === me.rid) + 1;
-  const rankY3 = [...teams].sort((a, b) => b.y3 - a.y3).findIndex((t) => t.rid === me.rid) + 1;
-  const playoffPct = myOdds?.playoffPct ?? (rankStart <= Math.ceil(teams.length / 2) ? 62 : 28);
-  const firstRdPicks = me.picksOnly.filter((p) => p.round === 1).length;
+  // 1. Unified Competitive Posture Detection
+  const postureProfile = evaluateTeamPosture(me, teams, playoffOdds, modeOverride);
+  const detectedMode: Exclude<WaiverMode, "auto"> = postureProfile.detectedMode;
+  const activeMode: Exclude<WaiverMode, "auto"> = postureProfile.activeMode;
+  const modeReason = postureProfile.modeReason;
 
-  let detectedMode: Exclude<WaiverMode, "auto"> = "retool";
-  let modeReason = `Middle-pack roster (#${rankStart} starter strength, ${playoffPct.toFixed(0)}% playoff odds) — balance weekly ceiling with young upside.`;
-  if (playoffPct >= 62 || (rankStart <= Math.max(2, Math.ceil(teams.length * 0.34)) && me.wins >= me.losses)) {
-    detectedMode = "win-now";
-    modeReason = `Contender profile (#${rankStart} starters, ${playoffPct.toFixed(0)}% playoff odds) — prioritize immediate points, handcuffs, and injury/bye plug-ins.`;
-  } else if (
-    (playoffPct <= 38 && rankStart > Math.ceil(teams.length * 0.5)) ||
-    (me.wins + 2 < me.losses && rankStart > Math.ceil(teams.length * 0.5)) ||
-    (firstRdPicks >= 2 && rankStart > Math.ceil(teams.length * 0.5))
-  ) {
-    detectedMode = "rebuild";
-    modeReason = `Rebuilding posture (#${rankStart} starters, #${rankY3} 3-yr outlook, ${playoffPct.toFixed(0)}% playoff odds) — strictly prioritize <=24yo target/touch breakouts, IR stashes, and dynasty value over short-term streamers.`;
-  }
-
-  const activeMode: Exclude<WaiverMode, "auto"> = modeOverride === "auto" ? detectedMode : modeOverride;
-
-  // 2. Positional Needs Assessment
+  // 2. Unified Positional Needs Assessment
   const opt = calcOptimalStarters(
     me.playersOnly.filter((p) => !p.onTaxi && !p.onIR),
     league.roster_positions
   );
-  const starterFloorByPos = new Map<Position, number>();
-  POS.forEach((p) => starterFloorByPos.set(p, 99999));
-  opt.starters.forEach((s) => {
-    const pos = s.player.pos as Position;
-    starterFloorByPos.set(pos, Math.min(starterFloorByPos.get(pos) ?? 99999, s.player.v));
-  });
-
+  const rooms = analyzeTeamPositionalRooms(me, teams, league, market.fmt.numQbs);
   const needSummaries: PositionNeedSummary[] = POS.map((pos) => {
+    const r = rooms[pos];
     const list = me.byPos[pos].filter((p) => !p.onTaxi);
-    const activeHealthy = list.filter(
-      (p) => !p.onIR && !INJ_ACTIVE_FLAGS.has(String(p.injury || "").toUpperCase())
-    );
-    const injCount = list.length - activeHealthy.length;
-    const starterSlotsNeeded = (league.roster_positions || []).filter((s) => s === pos).length || (pos === "RB" || pos === "WR" ? 2 : 1);
+    const injCount = list.filter(
+      (p) => p.onIR || INJ_ACTIVE_FLAGS.has(String(p.injury || "").toUpperCase())
+    ).length;
+    const starterSlotsNeeded =
+      (league.roster_positions || []).filter((s) => s === pos).length ||
+      (pos === "RB" || pos === "WR" ? 2 : 1);
     const minNeeded = pos === "QB" && market.fmt.numQbs === 2 ? 2 : starterSlotsNeeded;
-    const avgLeaguePosVal =
-      teams.reduce((s, t) => s + t.byPos[pos].slice(0, minNeeded).reduce((a, x) => a + x.v, 0), 0) /
-      Math.max(1, teams.length);
-    const myPosVal = list.slice(0, minNeeded).reduce((a, x) => a + x.v, 0);
-
-    let needScore = 35;
-    if (activeHealthy.length < minNeeded + 1) needScore += 30;
-    if (myPosVal < avgLeaguePosVal * 0.85) needScore += 25;
-    if (injCount > 0) needScore += 15;
-    if (pos === "QB" && market.fmt.numQbs === 2 && activeHealthy.length < 3) needScore += 20;
-    needScore = Math.min(98, Math.max(12, needScore));
-
-    const starterGrade: PositionNeedSummary["starterGrade"] =
-      needScore >= 65 ? "Thin" : needScore >= 42 ? "Average" : "Strong";
-    const note =
-      starterGrade === "Thin"
-        ? `${activeHealthy.length} healthy vs ${minNeeded} core slots · below league median`
-        : starterGrade === "Average"
-        ? `${activeHealthy.length} healthy options · room for upside depth`
-        : `${list.length} rostered · strong starter & depth cushion`;
-
     return {
       pos,
-      starterGrade,
+      starterGrade: r.starterGrade,
       starterCount: minNeeded,
       depthCount: list.length,
       injuryOrByeCount: injCount,
-      needScore,
-      note,
+      needScore: r.needScore,
+      note: r.note,
     };
   });
   const needByPos = new Map(needSummaries.map((n) => [n.pos, n.needScore]));
@@ -262,7 +220,7 @@ export function analyzeWaivers(params: {
     });
   });
 
-  // 6. Score EVERY unrostered offensive free agent
+  // 6. Score EVERY relevant unrostered offensive free agent
   const candidates: WaiverCandidate[] = [];
   for (const [sid, sp] of Object.entries(market.pmap)) {
     if (rosteredSet.has(sid) || !POS.includes(sp.position as Position)) continue;
@@ -271,12 +229,19 @@ export function analyzeWaivers(params: {
     const dynastyVal = m?.v || 0;
     const trend30d = m?.trend || 0;
     const adds24h = adds24hMap.get(sid) || m?.adds48h || 0;
+    const projEntry = weekly?.projections?.[sid];
+    const hasRecentStats = Boolean(weekly?.recentStats?.[sid]?.length);
+
+    // Fast prefilter before scoring stats/game arrays
+    if (dynastyVal < 250 && !projEntry && !hasRecentStats && adds24h < 50) {
+      continue;
+    }
+
     const age = sp.age ? Math.floor(sp.age) : null;
     const yearsExp = sp.years_exp ?? 99;
     const team = sp.team || "FA";
     const yr3Val = projV({ pos, age: age ?? 26, v: dynastyVal }, 3);
 
-    const projEntry = weekly?.projections?.[sid];
     const projPts = projEntry ? scoreLeagueStats(projEntry.stats, league, pos) : 0;
     const opponent = projEntry?.opponent || null;
     const dvp = opponent && weekly?.dvp?.[opponent]?.[pos] ? weekly.dvp[opponent][pos] : null;
