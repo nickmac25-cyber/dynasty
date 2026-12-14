@@ -42,6 +42,10 @@ let newsCache: CacheEntry<unknown> | null = null;
 let dpCsvCache: CacheEntry<{ consensus: Record<string, unknown>; picks: Array<{ label: string; v1qb: number; vsf: number }> }> | null = null;
 let nflStateCache: CacheEntry<{ week: number; leg: number; season: string; season_type: string; display_week: number }> | null = null;
 const weeklyContextCache = new Map<string, CacheEntry<unknown>>();
+let dkSlatesCache: CacheEntry<unknown> | null = null;
+const dkSlateCache = new Map<number, CacheEntry<unknown>>();
+const DK_SLATES_TTL = 5 * 60 * 1000;
+const DK_SLATE_TTL = 2 * 60 * 1000;
 
 const norm = (n: string): string =>
   (n || "")
@@ -578,6 +582,360 @@ async function createServer() {
       res.json(payload);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load weekly NFL projections & stats.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Helper to fetch & normalize a single DraftKings DraftGroup's draftables (2m TTL)
+  async function loadNormalizedDkSlate(draftGroupId: number, force = false) {
+    const cached = dkSlateCache.get(draftGroupId);
+    if (!force && cached && Date.now() - cached.ts < DK_SLATE_TTL) {
+      return cached.data as {
+        draftGroupId: number;
+        mode: "classic" | "showdown";
+        salaryCap: number;
+        cachedAt: number;
+        ttlMs: number;
+        source: "draftkings-live";
+        competitions: Array<Record<string, unknown>>;
+        players: Array<Record<string, unknown>>;
+      };
+    }
+
+    type DkApiResponse = {
+      draftables?: Array<{
+        draftableId?: number;
+        playerId?: number;
+        playerDkId?: number;
+        displayName?: string;
+        shortName?: string;
+        position?: string;
+        rosterSlotId?: number;
+        salary?: number;
+        isDisabled?: boolean;
+        status?: string;
+        newsStatus?: string;
+        playerImage50?: string;
+        teamAbbreviation?: string;
+        competition?: { competitionId?: number; name?: string; startTime?: string };
+        draftStatAttributes?: Array<{ id?: number; value?: string; sortValue?: string; quality?: string }>;
+      }>;
+      competitions?: Array<{
+        competitionId?: number;
+        name?: string;
+        startTime?: string;
+        venue?: string;
+        weather?: { icon?: string; isDome?: boolean };
+        homeTeam?: { abbreviation?: string };
+        awayTeam?: { abbreviation?: string };
+      }>;
+    };
+
+    const raw = await fetchJsonWithTimeout<DkApiResponse>(
+      `https://api.draftkings.com/draftgroups/v1/draftgroups/${draftGroupId}/draftables`,
+      12000
+    );
+    if (!raw) {
+      if (cached) {
+        return cached.data as {
+          draftGroupId: number;
+          mode: "classic" | "showdown";
+          salaryCap: number;
+          cachedAt: number;
+          ttlMs: number;
+          source: "draftkings-live";
+          competitions: Array<Record<string, unknown>>;
+          players: Array<Record<string, unknown>>;
+        };
+      }
+      throw new Error(`Failed to fetch DraftKings slate ${draftGroupId}.`);
+    }
+
+    const rawCompetitions = Array.isArray(raw.competitions) ? raw.competitions : [];
+    const compMap = new Map<
+      number,
+      {
+        competitionId: number;
+        name: string;
+        awayTeam: string;
+        homeTeam: string;
+        startTime: string;
+        venue: string;
+        isDome: boolean;
+        weatherIcon: string | null;
+      }
+    >();
+
+    for (const c of rawCompetitions) {
+      const cid = Number(c.competitionId || 0);
+      if (!cid) continue;
+      const nameStr = String(c.name || "");
+      const parts = nameStr.split("@").map((s) => s.trim());
+      const awayTeam = String(c.awayTeam?.abbreviation || parts[0] || "");
+      const homeTeam = String(c.homeTeam?.abbreviation || parts[1] || "");
+      compMap.set(cid, {
+        competitionId: cid,
+        name: nameStr || `${awayTeam} @ ${homeTeam}`,
+        awayTeam,
+        homeTeam,
+        startTime: String(c.startTime || ""),
+        venue: String(c.venue || ""),
+        isDome: Boolean(c.weather?.isDome),
+        weatherIcon: c.weather?.icon ? String(c.weather.icon) : null,
+      });
+    }
+
+    const rawDraftables = Array.isArray(raw.draftables) ? raw.draftables : [];
+    const isShowdown = rawDraftables.some((d) => d.rosterSlotId === 511 || d.rosterSlotId === 512);
+    const mode: "classic" | "showdown" = isShowdown ? "showdown" : "classic";
+
+    const validPos = new Set(["QB", "RB", "WR", "TE", "K", "DST"]);
+    const flexSalaryByPlayerId = new Map<number, number>();
+    if (isShowdown) {
+      for (const d of rawDraftables) {
+        if (d.rosterSlotId === 512 && d.playerId && typeof d.salary === "number") {
+          flexSalaryByPlayerId.set(d.playerId, d.salary);
+        }
+      }
+    }
+
+    const seenClassicPlayerIds = new Set<number>();
+    const players: Array<Record<string, unknown>> = [];
+
+    // Process Classic primary slots before FLEX slot (70) so primary rosterSlotId wins
+    const ordered = isShowdown
+      ? rawDraftables
+      : [...rawDraftables].sort((a, b) => (a.rosterSlotId === 70 ? 1 : 0) - (b.rosterSlotId === 70 ? 1 : 0));
+
+    for (const d of ordered) {
+      if (d.isDisabled) continue;
+      const pos = String(d.position || "").toUpperCase();
+      if (!validPos.has(pos)) continue;
+      const salary = Number(d.salary || 0);
+      const playerId = Number(d.playerId || 0);
+      const rosterSlotId = Number(d.rosterSlotId || 0);
+      if (!playerId || salary <= 0) continue;
+
+      if (!isShowdown) {
+        if (seenClassicPlayerIds.has(playerId)) continue;
+        seenClassicPlayerIds.add(playerId);
+      }
+
+      const isCaptain = isShowdown && rosterSlotId === 511;
+      const compId = Number(d.competition?.competitionId || 0);
+      const comp = compMap.get(compId);
+      const teamAbbr = String(d.teamAbbreviation || "").toUpperCase();
+      let oppAbbr = "";
+      let isHome = false;
+      if (comp) {
+        if (comp.homeTeam.toUpperCase() === teamAbbr) {
+          oppAbbr = comp.awayTeam.toUpperCase();
+          isHome = true;
+        } else if (comp.awayTeam.toUpperCase() === teamAbbr) {
+          oppAbbr = comp.homeTeam.toUpperCase();
+          isHome = false;
+        }
+      }
+
+      const attrs = Array.isArray(d.draftStatAttributes) ? d.draftStatAttributes : [];
+      const fppgAttr = attrs.find((a) => a.id === 90);
+      const oprkAttr = attrs.find((a) => a.id === -2);
+      const fppg = Number(fppgAttr?.sortValue ?? fppgAttr?.value ?? 0) || 0;
+      const oprkRankNum = Number(oprkAttr?.sortValue);
+      const oprkRank = Number.isFinite(oprkRankNum) && oprkRankNum > 0 ? oprkRankNum : null;
+      const qRaw = oprkAttr?.quality;
+      const oprkQuality = qRaw === "High" || qRaw === "Medium" || qRaw === "Low" ? qRaw : null;
+
+      players.push({
+        draftableId: Number(d.draftableId || 0),
+        playerId,
+        playerDkId: Number(d.playerDkId || playerId),
+        displayName: String(d.displayName || d.shortName || ""),
+        shortName: String(d.shortName || d.displayName || ""),
+        position: pos,
+        rosterSlotId,
+        isCaptain,
+        flexEligible: isShowdown ? !isCaptain : ["RB", "WR", "TE"].includes(pos),
+        salary,
+        flexBaseSalary: isCaptain
+          ? flexSalaryByPlayerId.get(playerId) || Math.round(salary / 1.5 / 100) * 100
+          : salary,
+        teamAbbreviation: teamAbbr,
+        opponentAbbreviation: oppAbbr,
+        isHome,
+        competitionId: compId,
+        matchup: comp?.name || String(d.competition?.name || ""),
+        startTime: comp?.startTime || String(d.competition?.startTime || ""),
+        isDome: Boolean(comp?.isDome),
+        fppg: Math.round(fppg * 10) / 10,
+        oprk: String(oprkAttr?.value || "—"),
+        oprkRank,
+        oprkQuality,
+        status: String(d.status || "None"),
+        newsStatus: String(d.newsStatus || ""),
+        playerImage: d.playerImage50 ? String(d.playerImage50) : null,
+      });
+    }
+
+    const payload = {
+      draftGroupId,
+      mode,
+      salaryCap: 50000,
+      cachedAt: Date.now(),
+      ttlMs: DK_SLATE_TTL,
+      source: "draftkings-live" as const,
+      competitions: Array.from(compMap.values()),
+      players,
+    };
+
+    dkSlateCache.set(draftGroupId, { ts: Date.now(), data: payload });
+    return payload;
+  }
+
+  // Live DraftKings NFL slates discovery + salary availability probe (5m TTL)
+  app.get("/api/dk/slates", async (req, res) => {
+    try {
+      const force = req.query.force === "1" || req.query.force === "true";
+      if (!force && dkSlatesCache && Date.now() - dkSlatesCache.ts < DK_SLATES_TTL) {
+        return res.json(dkSlatesCache.data);
+      }
+
+      type DkLobbyResponse = {
+        DraftGroups?: Array<{
+          DraftGroupId?: number;
+          GameTypeId?: number;
+          StartDate?: string;
+          StartDateEst?: string;
+          GameCount?: number;
+          ContestStartTimeSuffix?: string;
+          SortOrder?: number;
+        }>;
+        Contests?: Array<{
+          dg?: number;
+          n?: string;
+          sdstring?: string;
+          po?: number;
+        }>;
+      };
+
+      const lobby = await fetchJsonWithTimeout<DkLobbyResponse>(
+        "https://www.draftkings.com/lobby/getcontests?sport=NFL",
+        12000
+      );
+      if (!lobby) {
+        if (dkSlatesCache) return res.json(dkSlatesCache.data);
+        return res.status(502).json({ error: "Failed to fetch DraftKings NFL lobby contests." });
+      }
+
+      // Classic (1) and Showdown Captain (96, 108) salary cap slates only (exclude Madden sims, Snake, Tiered)
+      const supportedTypes = new Set([1, 96, 108]);
+      const contestByDg = new Map<number, { count: number; topName: string; topPrize: number; sdstring: string }>();
+      for (const c of lobby.Contests || []) {
+        const dg = Number(c.dg || 0);
+        if (!dg) continue;
+        const prev = contestByDg.get(dg);
+        const prize = Number(c.po || 0);
+        if (!prev) {
+          contestByDg.set(dg, {
+            count: 1,
+            topName: String(c.n || ""),
+            topPrize: prize,
+            sdstring: String(c.sdstring || ""),
+          });
+        } else {
+          prev.count += 1;
+          if (prize > prev.topPrize) {
+            prev.topPrize = prize;
+            prev.topName = String(c.n || prev.topName);
+          }
+        }
+      }
+
+      const rawGroups = (lobby.DraftGroups || [])
+        .filter((g) => supportedTypes.has(Number(g.GameTypeId || 0)) && Number(g.GameCount || 0) > 0)
+        .sort((a, b) => {
+          const aTime = Date.parse(String(a.StartDate || "")) || 0;
+          const bTime = Date.parse(String(b.StartDate || "")) || 0;
+          if (Math.abs(aTime - bTime) > 12 * 3600 * 1000) return aTime - bTime;
+          const aClassic = a.GameTypeId === 1 ? 0 : 1;
+          const bClassic = b.GameTypeId === 1 ? 0 : 1;
+          if (aClassic !== bClassic) return aClassic - bClassic;
+          return Number(b.GameCount || 0) - Number(a.GameCount || 0);
+        })
+        .slice(0, 14);
+
+      const probed = await Promise.all(
+        rawGroups.map(async (g) => {
+          const dgId = Number(g.DraftGroupId || 0);
+          const gameTypeId = Number(g.GameTypeId || 1);
+          const cMeta = contestByDg.get(dgId);
+          let playerCount = 0;
+          let compCount = Number(g.GameCount || 0);
+          try {
+            const slate = await loadNormalizedDkSlate(dgId, force);
+            playerCount = slate.players.length;
+            if (slate.competitions.length > 0) compCount = slate.competitions.length;
+          } catch {
+            playerCount = 0;
+          }
+          const suffix = String(g.ContestStartTimeSuffix || "").trim();
+          const modeLabel = gameTypeId === 1 ? "Classic" : gameTypeId === 108 ? "In-Game Showdown" : "Showdown CPT";
+          const timePart = cMeta?.sdstring ? `${cMeta.sdstring} · ` : "";
+          const label = `${timePart}${modeLabel}${suffix ? ` ${suffix}` : ""} (${compCount} ${
+            compCount === 1 ? "Game" : "Games"
+          })`;
+
+          return {
+            draftGroupId: dgId,
+            gameTypeId,
+            mode: gameTypeId === 1 ? ("classic" as const) : ("showdown" as const),
+            label,
+            contestTitle: cMeta?.topName || label,
+            startTime: String(g.StartDate || ""),
+            gameCount: compCount,
+            playerCount,
+            hasSalaries: playerCount > 0,
+            salaryCap: 50000,
+            contestCount: cMeta?.count || 0,
+          };
+        })
+      );
+
+      // Prefer priced slates first, Classic multi-game first among priced slates
+      probed.sort((a, b) => {
+        if (a.hasSalaries !== b.hasSalaries) return a.hasSalaries ? -1 : 1;
+        if (a.mode !== b.mode) return a.mode === "classic" ? -1 : 1;
+        if (b.gameCount !== a.gameCount) return b.gameCount - a.gameCount;
+        return (Date.parse(a.startTime) || 0) - (Date.parse(b.startTime) || 0);
+      });
+
+      const defaultDraftGroupId = probed.find((s) => s.hasSalaries)?.draftGroupId ?? probed[0]?.draftGroupId ?? null;
+      const payload = {
+        cachedAt: Date.now(),
+        ttlMs: DK_SLATES_TTL,
+        defaultDraftGroupId,
+        slates: probed,
+      };
+      dkSlatesCache = { ts: Date.now(), data: payload };
+      res.json(payload);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load DraftKings slates.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Live DraftKings Slate Draftables & Salaries (2m TTL)
+  app.get("/api/dk/slate/:draftGroupId", async (req, res) => {
+    try {
+      const draftGroupId = Number(req.params.draftGroupId);
+      if (!Number.isFinite(draftGroupId) || draftGroupId <= 0) {
+        return res.status(400).json({ error: "Invalid DraftKings draftGroupId." });
+      }
+      const force = req.query.force === "1" || req.query.force === "true";
+      const data = await loadNormalizedDkSlate(draftGroupId, force);
+      res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch DraftKings slate salaries.";
       res.status(502).json({ error: msg });
     }
   });

@@ -157,3 +157,58 @@ export function saveLeaguePostureOverride(leagueId: string, mode: PersistedPostu
     // ignore
   }
 }
+
+export interface DkWorkspacePrefs {
+  lastDraftGroupId: number | null;
+  customProjections: Record<string, number>;
+}
+
+const DK_LINEUPS_KEY = "dd_dk_saved_lineups_v1";
+const DK_PREFS_KEY = "dd_dk_prefs_v1";
+
+export function getDkSavedLineups(): import("../types/dynasty").DkSavedLineup[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DK_LINEUPS_KEY) || "null");
+    if (Array.isArray(raw)) {
+      return raw as import("../types/dynasty").DkSavedLineup[];
+    }
+  } catch {
+    // ignore parse error
+  }
+  return [];
+}
+
+export function saveDkSavedLineups(lineups: import("../types/dynasty").DkSavedLineup[]): void {
+  try {
+    localStorage.setItem(DK_LINEUPS_KEY, JSON.stringify(lineups.slice(0, 40)));
+  } catch {
+    // ignore quota error
+  }
+}
+
+export function getDkPrefs(): DkWorkspacePrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DK_PREFS_KEY) || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        lastDraftGroupId: typeof raw.lastDraftGroupId === "number" ? raw.lastDraftGroupId : null,
+        customProjections:
+          raw.customProjections && typeof raw.customProjections === "object"
+            ? (raw.customProjections as Record<string, number>)
+            : {},
+      };
+    }
+  } catch {
+    // ignore parse error
+  }
+  return { lastDraftGroupId: null, customProjections: {} };
+}
+
+export function saveDkPrefs(prefs: DkWorkspacePrefs): void {
+  try {
+    localStorage.setItem(DK_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore quota error
+  }
+}
+

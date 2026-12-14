@@ -25,6 +25,13 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    id: "dfs",
+    title: "Weekly DFS",
+    items: [
+      { id: "draftkings", label: "DraftKings DFS", shortLabel: "DraftKings", workspace: "draftkings" },
+    ],
+  },
+  {
     id: "trades",
     title: "Roster & Trades",
     items: [

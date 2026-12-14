@@ -7,7 +7,8 @@ export type WorkspaceId =
   | "power"
   | "capital"
   | "mock-draft"
-  | "history";
+  | "history"
+  | "draftkings";
 
 export type CommandTabId =
   | "todo"
@@ -347,3 +348,123 @@ export interface SleeperTransaction {
   adds?: Record<string, number>;
   draft_picks?: Array<{ season: string; round: number; owner_id: number }>;
 }
+
+export type DkSlateMode = "classic" | "showdown";
+export type DkPosition = "QB" | "RB" | "WR" | "TE" | "K" | "DST";
+export type DkSlotLabel = "QB" | "RB" | "WR" | "TE" | "FLEX" | "DST" | "CPT";
+
+export interface DkSlateSummary {
+  draftGroupId: number;
+  gameTypeId: number;
+  mode: DkSlateMode;
+  label: string;
+  contestTitle: string;
+  startTime: string;
+  gameCount: number;
+  playerCount: number;
+  hasSalaries: boolean;
+  salaryCap: number;
+  contestCount: number;
+}
+
+export interface DkCompetition {
+  competitionId: number;
+  name: string;
+  awayTeam: string;
+  homeTeam: string;
+  startTime: string;
+  venue: string;
+  isDome: boolean;
+  weatherIcon: string | null;
+}
+
+export interface DkRawDraftable {
+  draftableId: number;
+  playerId: number;
+  playerDkId: number;
+  displayName: string;
+  shortName: string;
+  position: DkPosition;
+  rosterSlotId: number;
+  isCaptain: boolean;
+  flexEligible: boolean;
+  salary: number;
+  flexBaseSalary: number;
+  teamAbbreviation: string;
+  opponentAbbreviation: string;
+  isHome: boolean;
+  competitionId: number;
+  matchup: string;
+  startTime: string;
+  isDome: boolean;
+  fppg: number;
+  oprk: string;
+  oprkRank: number | null;
+  oprkQuality: "High" | "Medium" | "Low" | null;
+  status: string;
+  newsStatus: string;
+  playerImage: string | null;
+}
+
+export interface DkSlatePayload {
+  draftGroupId: number;
+  mode: DkSlateMode;
+  salaryCap: number;
+  cachedAt: number;
+  ttlMs: number;
+  source: "draftkings-live" | "csv-import";
+  competitions: DkCompetition[];
+  players: DkRawDraftable[];
+}
+
+export interface DkLineupSlot {
+  slotIndex: number;
+  slotLabel: DkSlotLabel;
+  acceptedPositions: DkPosition[];
+  player: DkEnrichedPlayer | null;
+}
+
+export interface DkEnrichedPlayer extends DkRawDraftable {
+  key: string; // unique key (`${playerId}|${isCaptain ? 'CPT' : 'FLEX'}`)
+  sleeperId: string | null;
+  sleeperProjPts: number | null;
+  recentSnapPct: number | null;
+  recentAvgPts: number | null;
+  dvpRank: number | null;
+  projPts: number;
+  customProjPts: number | null;
+  effectiveProj: number;
+  floorPts: number;
+  ceilingPts: number;
+  valuePer1k: number;
+  valueTier: "Core Value" | "Strong Value" | "Fair" | "Low Value";
+  edgeNote: string;
+}
+
+export interface DkSavedLineup {
+  id: string;
+  name: string;
+  draftGroupId: number;
+  slateLabel: string;
+  mode: DkSlateMode;
+  strategy: string;
+  stackMode: string;
+  salaryUsed: number;
+  salaryCap: number;
+  projPts: number;
+  ceilingPts: number;
+  createdAt: number;
+  slots: Array<{
+    slotLabel: DkSlotLabel;
+    playerKey: string;
+    playerId: number;
+    playerDkId: number;
+    displayName: string;
+    position: DkPosition;
+    teamAbbreviation: string;
+    isCaptain: boolean;
+    salary: number;
+    projPts: number;
+  }>;
+}
+

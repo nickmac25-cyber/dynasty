@@ -91,6 +91,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {workspace !== "draftkings" && (
+              <button
+                type="button"
+                onClick={() => navigateTo("draftkings")}
+                className="min-h-[36px] lg:min-h-[38px] px-3 lg:px-3.5 text-xs font-semibold text-slate-200 bg-[#151e2e] hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                DraftKings DFS
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigateTo("command", "ai")}
@@ -327,7 +336,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
           {/* Main Viewport (extra bottom clearance on mobile/tablet for fixed thumb tab bar) */}
           <main className="flex-1 p-3.5 sm:p-4 lg:p-6 pb-24 lg:pb-6">
-            {!activeLeague ? (
+            {!activeLeague && workspace !== "draftkings" ? (
               <div className="max-w-xl mx-auto mt-6 lg:mt-12 bg-[#111827] border border-slate-800 rounded-2xl p-6 lg:p-8 space-y-4">
                 <h1 className="text-xl lg:text-2xl font-bold text-white tracking-tight text-balance">
                   Connect your Sleeper dynasty league
@@ -335,7 +344,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <p className="text-sm text-slate-400 leading-relaxed">
                   Enter your Sleeper username above to load live rosters, traded draft picks, 6-source blended market valuations, Monte Carlo playoff odds, and AI GM analysis. Your browser remembers your last league automatically.
                 </p>
-                <div className="pt-1">
+                <div className="pt-1 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("draftkings")}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#151e2e] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-emerald-400 transition-colors cursor-pointer"
+                  >
+                    Open Weekly DraftKings DFS →
+                  </button>
                   <PWAInstallButton />
                 </div>
                 {loading && (

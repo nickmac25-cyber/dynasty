@@ -6,6 +6,7 @@ import { PowerMatrixView } from "./components/views/PowerMatrixView";
 import { DraftCapitalView } from "./components/views/DraftCapitalView";
 import { MockDraftView } from "./components/views/MockDraftView";
 import { HistoryView } from "./components/views/HistoryView";
+import { DraftKingsView } from "./components/views/DraftKingsView";
 
 function WorkspaceRouter() {
   const { workspace } = useDynasty();
@@ -18,6 +19,7 @@ function WorkspaceRouter() {
       {workspace === "capital" && <DraftCapitalView />}
       {workspace === "mock-draft" && <MockDraftView />}
       {workspace === "history" && <HistoryView />}
+      {workspace === "draftkings" && <DraftKingsView />}
     </Shell>
   );
 }
