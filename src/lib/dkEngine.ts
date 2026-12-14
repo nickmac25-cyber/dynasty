@@ -56,26 +56,308 @@ export function createEmptyLineupSlots(mode: DkSlateMode): DkLineupSlot[] {
   }));
 }
 
-export async function fetchDkSlates(force = false): Promise<DkSlatesResponse> {
-  const res = await fetch(`/api/dk/slates${force ? "?force=1" : ""}`);
-  const ct = res.headers.get("content-type") || "";
-  if (!res.ok || !ct.includes("application/json")) {
-    throw new Error("Live DraftKings proxy unavailable. You can import a DKSalaries.csv file below.");
+const clientDkSlateCache = new Map<number, { ts: number; data: DkSlatePayload }>();
+const CLIENT_DK_TTL = 2 * 60 * 1000;
+
+interface RawDkApiResponse {
+  draftables?: Array<{
+    draftableId?: number;
+    playerId?: number;
+    playerDkId?: number;
+    displayName?: string;
+    shortName?: string;
+    position?: string;
+    rosterSlotId?: number;
+    salary?: number;
+    isDisabled?: boolean;
+    status?: string;
+    newsStatus?: string;
+    playerImage50?: string;
+    teamAbbreviation?: string;
+    competition?: { competitionId?: number; name?: string; startTime?: string };
+    draftStatAttributes?: Array<{ id?: number; value?: string; sortValue?: string; quality?: string }>;
+  }>;
+  competitions?: Array<{
+    competitionId?: number;
+    name?: string;
+    startTime?: string;
+    venue?: string;
+    weather?: { icon?: string; isDome?: boolean };
+    homeTeam?: { abbreviation?: string };
+    awayTeam?: { abbreviation?: string };
+  }>;
+}
+
+function normalizeClientDkDraftables(draftGroupId: number, raw: RawDkApiResponse): DkSlatePayload {
+  const rawCompetitions = Array.isArray(raw.competitions) ? raw.competitions : [];
+  const compMap = new Map<number, DkCompetition>();
+
+  for (const c of rawCompetitions) {
+    const cid = Number(c.competitionId || 0);
+    if (!cid) continue;
+    const nameStr = String(c.name || "");
+    const parts = nameStr.split("@").map((s) => s.trim());
+    const awayTeam = String(c.awayTeam?.abbreviation || parts[0] || "");
+    const homeTeam = String(c.homeTeam?.abbreviation || parts[1] || "");
+    compMap.set(cid, {
+      competitionId: cid,
+      name: nameStr || `${awayTeam} @ ${homeTeam}`,
+      awayTeam,
+      homeTeam,
+      startTime: String(c.startTime || ""),
+      venue: String(c.venue || ""),
+      isDome: Boolean(c.weather?.isDome),
+      weatherIcon: c.weather?.icon ? String(c.weather.icon) : null,
+    });
   }
-  const data = (await res.json()) as DkSlatesResponse & { error?: string };
-  if (data.error) throw new Error(data.error);
-  return data;
+
+  const rawDraftables = Array.isArray(raw.draftables) ? raw.draftables : [];
+  const isShowdown = rawDraftables.some((d) => d.rosterSlotId === 511 || d.rosterSlotId === 512);
+  const mode: DkSlateMode = isShowdown ? "showdown" : "classic";
+
+  const validPos = new Set<DkPosition>(["QB", "RB", "WR", "TE", "K", "DST"]);
+  const flexSalaryByPlayerId = new Map<number, number>();
+  if (isShowdown) {
+    for (const d of rawDraftables) {
+      if (d.rosterSlotId === 512 && d.playerId && typeof d.salary === "number") {
+        flexSalaryByPlayerId.set(d.playerId, d.salary);
+      }
+    }
+  }
+
+  const seenClassicPlayerIds = new Set<number>();
+  const players: DkRawDraftable[] = [];
+  const ordered = isShowdown
+    ? rawDraftables
+    : [...rawDraftables].sort((a, b) => (a.rosterSlotId === 70 ? 1 : 0) - (b.rosterSlotId === 70 ? 1 : 0));
+
+  for (const d of ordered) {
+    if (d.isDisabled) continue;
+    const pos = String(d.position || "").toUpperCase() as DkPosition;
+    if (!validPos.has(pos)) continue;
+    const salary = Number(d.salary || 0);
+    const playerId = Number(d.playerId || 0);
+    const rosterSlotId = Number(d.rosterSlotId || 0);
+    if (!playerId || salary <= 0) continue;
+
+    if (!isShowdown) {
+      if (seenClassicPlayerIds.has(playerId)) continue;
+      seenClassicPlayerIds.add(playerId);
+    }
+
+    const isCaptain = isShowdown && rosterSlotId === 511;
+    const compId = Number(d.competition?.competitionId || 0);
+    const comp = compMap.get(compId);
+    const teamAbbr = String(d.teamAbbreviation || "").toUpperCase();
+    let oppAbbr = "";
+    let isHome = false;
+    if (comp) {
+      if (comp.homeTeam.toUpperCase() === teamAbbr) {
+        oppAbbr = comp.awayTeam.toUpperCase();
+        isHome = true;
+      } else if (comp.awayTeam.toUpperCase() === teamAbbr) {
+        oppAbbr = comp.homeTeam.toUpperCase();
+        isHome = false;
+      }
+    }
+
+    const attrs = Array.isArray(d.draftStatAttributes) ? d.draftStatAttributes : [];
+    const fppgAttr = attrs.find((a) => a.id === 90);
+    const oprkAttr = attrs.find((a) => a.id === -2);
+    const fppg = Number(fppgAttr?.sortValue ?? fppgAttr?.value ?? 0) || 0;
+    const oprkRankNum = Number(oprkAttr?.sortValue);
+    const oprkRank = Number.isFinite(oprkRankNum) && oprkRankNum > 0 ? oprkRankNum : null;
+    const qRaw = oprkAttr?.quality;
+    const oprkQuality = qRaw === "High" || qRaw === "Medium" || qRaw === "Low" ? qRaw : null;
+
+    players.push({
+      draftableId: Number(d.draftableId || 0),
+      playerId,
+      playerDkId: Number(d.playerDkId || playerId),
+      displayName: String(d.displayName || d.shortName || ""),
+      shortName: String(d.shortName || d.displayName || ""),
+      position: pos,
+      rosterSlotId,
+      isCaptain,
+      flexEligible: isShowdown ? !isCaptain : ["RB", "WR", "TE"].includes(pos),
+      salary,
+      flexBaseSalary: isCaptain
+        ? flexSalaryByPlayerId.get(playerId) || Math.round(salary / 1.5 / 100) * 100
+        : salary,
+      teamAbbreviation: teamAbbr,
+      opponentAbbreviation: oppAbbr,
+      isHome,
+      competitionId: compId,
+      matchup: comp?.name || String(d.competition?.name || ""),
+      startTime: comp?.startTime || String(d.competition?.startTime || ""),
+      isDome: Boolean(comp?.isDome),
+      fppg: Math.round(fppg * 10) / 10,
+      oprk: String(oprkAttr?.value || "—"),
+      oprkRank,
+      oprkQuality,
+      status: String(d.status || "None"),
+      newsStatus: String(d.newsStatus || ""),
+      playerImage: d.playerImage50 ? String(d.playerImage50) : null,
+    });
+  }
+
+  return {
+    draftGroupId,
+    mode,
+    salaryCap: 50000,
+    cachedAt: Date.now(),
+    ttlMs: CLIENT_DK_TTL,
+    source: "draftkings-live",
+    competitions: Array.from(compMap.values()),
+    players,
+  };
+}
+
+async function tryBackendDkJson<T>(url: string): Promise<T | null> {
+  try {
+    const res = await fetch(url);
+    const ct = res.headers.get("content-type") || "";
+    if (!res.ok || !ct.includes("application/json")) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function formatDkKickoffShort(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export async function fetchDkSlates(force = false): Promise<DkSlatesResponse> {
+  const backend = await tryBackendDkJson<DkSlatesResponse & { error?: string }>(
+    `./api/dk/slates${force ? "?force=1" : ""}`
+  );
+  if (backend && !backend.error && Array.isArray(backend.slates) && backend.slates.length > 0) {
+    return backend;
+  }
+
+  // Direct CORS-open DraftKings fallback (works on GitHub Pages, static builds, and Shared App URL)
+  type DirectDgPayload = {
+    draftGroups?: Array<{
+      draftGroupId?: number;
+      gameTypeId?: number;
+      startTimeSuffix?: string;
+      minStartTime?: string;
+      leagues?: Array<{ leagueAbbreviation?: string }>;
+      games?: Array<unknown>;
+    }>;
+  };
+
+  const dgRes = await fetch("https://api.draftkings.com/draftgroups/v1/?format=json");
+  if (!dgRes.ok) {
+    throw new Error("Unable to reach DraftKings live slates. You can import a DKSalaries.csv file below.");
+  }
+  const dgJson = (await dgRes.json()) as DirectDgPayload;
+  const supportedTypes = new Set([1, 96, 108]);
+  const realNflGroups = (dgJson.draftGroups || [])
+    .filter(
+      (g) =>
+        supportedTypes.has(Number(g.gameTypeId || 0)) &&
+        (g.leagues || []).some((l) => String(l.leagueAbbreviation || "").toUpperCase() === "NFL") &&
+        Array.isArray(g.games) &&
+        g.games.length > 0
+    )
+    .sort((a, b) => {
+      const aTime = Date.parse(String(a.minStartTime || "")) || 0;
+      const bTime = Date.parse(String(b.minStartTime || "")) || 0;
+      if (Math.abs(aTime - bTime) > 12 * 3600 * 1000) return aTime - bTime;
+      return (a.gameTypeId === 1 ? 0 : 1) - (b.gameTypeId === 1 ? 0 : 1);
+    })
+    .slice(0, 14);
+
+  const slates: DkSlateSummary[] = await Promise.all(
+    realNflGroups.map(async (g) => {
+      const dgId = Number(g.draftGroupId || 0);
+      const gameTypeId = Number(g.gameTypeId || 1);
+      let playerCount = 0;
+      let gameCount = Array.isArray(g.games) ? g.games.length : 0;
+      try {
+        const slate = await fetchDkSlate(dgId, force);
+        playerCount = slate.players.length;
+        if (slate.competitions.length > 0) gameCount = slate.competitions.length;
+      } catch {
+        playerCount = 0;
+      }
+      const suffix = String(g.startTimeSuffix || "").trim();
+      const modeLabel =
+        gameTypeId === 1 ? "Classic" : gameTypeId === 108 ? "In-Game Showdown" : "Showdown CPT";
+      const timeStr = formatDkKickoffShort(String(g.minStartTime || ""));
+      const label = `${timeStr ? `${timeStr} · ` : ""}${modeLabel}${suffix ? ` ${suffix}` : ""} (${gameCount} ${
+        gameCount === 1 ? "Game" : "Games"
+      })`;
+
+      return {
+        draftGroupId: dgId,
+        gameTypeId,
+        mode: gameTypeId === 1 ? ("classic" as const) : ("showdown" as const),
+        label,
+        contestTitle: label,
+        startTime: String(g.minStartTime || ""),
+        gameCount,
+        playerCount,
+        hasSalaries: playerCount > 0,
+        salaryCap: 50000,
+        contestCount: 0,
+      };
+    })
+  );
+
+  slates.sort((a, b) => {
+    if (a.hasSalaries !== b.hasSalaries) return a.hasSalaries ? -1 : 1;
+    if (a.mode !== b.mode) return a.mode === "classic" ? -1 : 1;
+    if (b.gameCount !== a.gameCount) return b.gameCount - a.gameCount;
+    return (Date.parse(a.startTime) || 0) - (Date.parse(b.startTime) || 0);
+  });
+
+  if (!slates.length) {
+    throw new Error("No active DraftKings NFL slates found. You can import a DKSalaries.csv file below.");
+  }
+
+  return {
+    cachedAt: Date.now(),
+    ttlMs: 5 * 60 * 1000,
+    defaultDraftGroupId: slates.find((s) => s.hasSalaries)?.draftGroupId ?? slates[0]?.draftGroupId ?? null,
+    slates,
+  };
 }
 
 export async function fetchDkSlate(draftGroupId: number, force = false): Promise<DkSlatePayload> {
-  const res = await fetch(`/api/dk/slate/${draftGroupId}${force ? "?force=1" : ""}`);
-  const ct = res.headers.get("content-type") || "";
-  if (!res.ok || !ct.includes("application/json")) {
+  const cached = clientDkSlateCache.get(draftGroupId);
+  if (!force && cached && Date.now() - cached.ts < CLIENT_DK_TTL) {
+    return cached.data;
+  }
+
+  const backend = await tryBackendDkJson<DkSlatePayload & { error?: string }>(
+    `./api/dk/slate/${draftGroupId}${force ? "?force=1" : ""}`
+  );
+  if (backend && !backend.error && Array.isArray(backend.players)) {
+    clientDkSlateCache.set(draftGroupId, { ts: Date.now(), data: backend });
+    return backend;
+  }
+
+  const res = await fetch(
+    `https://api.draftkings.com/draftgroups/v1/draftgroups/${draftGroupId}/draftables`
+  );
+  if (!res.ok) {
+    if (cached) return cached.data;
     throw new Error("Unable to fetch DraftKings slate salaries. Try importing DKSalaries.csv.");
   }
-  const data = (await res.json()) as DkSlatePayload & { error?: string };
-  if (data.error) throw new Error(data.error);
-  return data;
+  const raw = (await res.json()) as RawDkApiResponse;
+  const normalized = normalizeClientDkDraftables(draftGroupId, raw);
+  clientDkSlateCache.set(draftGroupId, { ts: Date.now(), data: normalized });
+  return normalized;
 }
 
 function parseCsvLines(text: string): Array<Record<string, string>> {

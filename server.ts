@@ -822,45 +822,94 @@ async function createServer() {
         "https://www.draftkings.com/lobby/getcontests?sport=NFL",
         12000
       );
-      if (!lobby) {
-        if (dkSlatesCache) return res.json(dkSlatesCache.data);
-        return res.status(502).json({ error: "Failed to fetch DraftKings NFL lobby contests." });
-      }
 
       // Classic (1) and Showdown Captain (96, 108) salary cap slates only (exclude Madden sims, Snake, Tiered)
       const supportedTypes = new Set([1, 96, 108]);
       const contestByDg = new Map<number, { count: number; topName: string; topPrize: number; sdstring: string }>();
-      for (const c of lobby.Contests || []) {
-        const dg = Number(c.dg || 0);
-        if (!dg) continue;
-        const prev = contestByDg.get(dg);
-        const prize = Number(c.po || 0);
-        if (!prev) {
-          contestByDg.set(dg, {
-            count: 1,
-            topName: String(c.n || ""),
-            topPrize: prize,
-            sdstring: String(c.sdstring || ""),
-          });
-        } else {
-          prev.count += 1;
-          if (prize > prev.topPrize) {
-            prev.topPrize = prize;
-            prev.topName = String(c.n || prev.topName);
+      let candidateGroups: Array<{
+        DraftGroupId: number;
+        GameTypeId: number;
+        StartDate: string;
+        GameCount: number;
+        ContestStartTimeSuffix: string;
+      }> = [];
+
+      if (lobby && Array.isArray(lobby.DraftGroups) && lobby.DraftGroups.length > 0) {
+        for (const c of lobby.Contests || []) {
+          const dg = Number(c.dg || 0);
+          if (!dg) continue;
+          const prev = contestByDg.get(dg);
+          const prize = Number(c.po || 0);
+          if (!prev) {
+            contestByDg.set(dg, {
+              count: 1,
+              topName: String(c.n || ""),
+              topPrize: prize,
+              sdstring: String(c.sdstring || ""),
+            });
+          } else {
+            prev.count += 1;
+            if (prize > prev.topPrize) {
+              prev.topPrize = prize;
+              prev.topName = String(c.n || prev.topName);
+            }
           }
         }
+
+        candidateGroups = lobby.DraftGroups
+          .filter((g) => supportedTypes.has(Number(g.GameTypeId || 0)) && Number(g.GameCount || 0) > 0)
+          .map((g) => ({
+            DraftGroupId: Number(g.DraftGroupId || 0),
+            GameTypeId: Number(g.GameTypeId || 1),
+            StartDate: String(g.StartDate || ""),
+            GameCount: Number(g.GameCount || 0),
+            ContestStartTimeSuffix: String(g.ContestStartTimeSuffix || ""),
+          }));
+      } else {
+        type DkDirectDgResponse = {
+          draftGroups?: Array<{
+            draftGroupId?: number;
+            gameTypeId?: number;
+            startTimeSuffix?: string;
+            minStartTime?: string;
+            leagues?: Array<{ leagueAbbreviation?: string }>;
+            games?: Array<unknown>;
+          }>;
+        };
+        const dgFallback = await fetchJsonWithTimeout<DkDirectDgResponse>(
+          "https://api.draftkings.com/draftgroups/v1/?format=json",
+          12000
+        );
+        if (!dgFallback?.draftGroups?.length) {
+          if (dkSlatesCache) return res.json(dkSlatesCache.data);
+          return res.status(502).json({ error: "Failed to fetch DraftKings NFL lobby contests." });
+        }
+        candidateGroups = dgFallback.draftGroups
+          .filter(
+            (g) =>
+              supportedTypes.has(Number(g.gameTypeId || 0)) &&
+              (g.leagues || []).some((l) => String(l.leagueAbbreviation || "").toUpperCase() === "NFL") &&
+              Array.isArray(g.games) &&
+              g.games.length > 0
+          )
+          .map((g) => ({
+            DraftGroupId: Number(g.draftGroupId || 0),
+            GameTypeId: Number(g.gameTypeId || 1),
+            StartDate: String(g.minStartTime || ""),
+            GameCount: Array.isArray(g.games) ? g.games.length : 0,
+            ContestStartTimeSuffix: String(g.startTimeSuffix || ""),
+          }));
       }
 
-      const rawGroups = (lobby.DraftGroups || [])
-        .filter((g) => supportedTypes.has(Number(g.GameTypeId || 0)) && Number(g.GameCount || 0) > 0)
+      const rawGroups = candidateGroups
         .sort((a, b) => {
-          const aTime = Date.parse(String(a.StartDate || "")) || 0;
-          const bTime = Date.parse(String(b.StartDate || "")) || 0;
+          const aTime = Date.parse(a.StartDate) || 0;
+          const bTime = Date.parse(b.StartDate) || 0;
           if (Math.abs(aTime - bTime) > 12 * 3600 * 1000) return aTime - bTime;
           const aClassic = a.GameTypeId === 1 ? 0 : 1;
           const bClassic = b.GameTypeId === 1 ? 0 : 1;
           if (aClassic !== bClassic) return aClassic - bClassic;
-          return Number(b.GameCount || 0) - Number(a.GameCount || 0);
+          return b.GameCount - a.GameCount;
         })
         .slice(0, 14);
 
