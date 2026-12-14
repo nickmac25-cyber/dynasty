@@ -116,7 +116,7 @@ export function HistoryView() {
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-800 pb-3">
+      <div className="border-b border-white/10 pb-3">
         <h1 className="text-xl font-bold text-white">All-Time Franchise History &amp; Trophy Case</h1>
         <p className="text-xs text-slate-400">
           Traces linked Sleeper seasons backward for career records, championships, and scoring totals.
@@ -130,16 +130,16 @@ export function HistoryView() {
       )}
 
       {loading ? (
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-6 text-xs text-slate-400">
+        <div className="bg-[#111827] border border-white/10 rounded-xl p-6 text-xs text-slate-400">
           Tracing historical Sleeper seasons...
         </div>
       ) : (
         <>
-          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+          <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
             <h2 className="text-sm font-bold text-white mb-3">Championship Trophy Case</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {champs.map((c) => (
-                <div key={c.season} className="bg-[#0f172a] border border-slate-800 rounded-lg p-3.5">
+                <div key={c.season} className="bg-[#0B0F17] border border-white/10 rounded-lg p-3.5">
                   <div className="font-mono text-xs text-amber-400 font-bold">{c.season} Champion</div>
                   <div className="text-sm font-bold text-white mt-1">{c.champion}</div>
                   <div className="text-xs text-slate-500 mt-0.5 truncate">{c.leagueName}</div>
@@ -148,11 +148,11 @@ export function HistoryView() {
             </div>
           </section>
 
-          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 overflow-x-auto">
+          <section className="bg-[#111827] border border-white/10 rounded-xl p-5 overflow-x-auto">
             <h2 className="text-sm font-bold text-white mb-3">All-Time Franchise Standings</h2>
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-slate-800 text-xs text-slate-400">
+                <tr className="border-b border-white/10 text-xs text-slate-400">
                   <th className="py-2.5 px-3 font-medium">Manager</th>
                   <th className="py-2.5 px-3 font-medium text-right">Seasons</th>
                   <th className="py-2.5 px-3 font-medium text-right">Career W-L</th>
@@ -161,7 +161,7 @@ export function HistoryView() {
                   <th className="py-2.5 px-3 font-medium text-right">Total Points</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-white/[0.06]">
                 {career.map((row) => {
                   const pct = row.w + row.l ? ((row.w / (row.w + row.l)) * 100).toFixed(1) : "0.0";
                   return (

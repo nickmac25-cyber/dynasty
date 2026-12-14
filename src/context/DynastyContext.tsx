@@ -50,6 +50,11 @@ interface ToastMessage {
   tone: "success" | "error" | "info";
 }
 
+export interface InspectedPlayerRef {
+  sid?: string;
+  name: string;
+}
+
 interface DynastyContextValue {
   usernameInput: string;
   setUsernameInput: (v: string) => void;
@@ -67,6 +72,8 @@ interface DynastyContextValue {
   tradedPicks: TradedPick[];
   drafts: SleeperDraft[];
   playoffOdds: PlayoffOddsRow[];
+  seasonWeeks: SleeperMatchupEntry[][];
+  weekProgress: number;
   news: NewsPayload | null;
   weights: [number, number, number, number, number, number];
   updateWeights: (w: [number, number, number, number, number, number]) => void;
@@ -89,6 +96,14 @@ interface DynastyContextValue {
   partnerRid: number | null;
   setPartnerRid: (rid: number | null) => void;
   loadTradeIntoCalculator: (giveAssets: TeamAsset[], getAssets: TeamAsset[], oppRid?: number) => void;
+  aiDrawerOpen: boolean;
+  setAiDrawerOpen: (open: boolean) => void;
+  weightsModalOpen: boolean;
+  setWeightsModalOpen: (open: boolean) => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  inspectedPlayer: InspectedPlayerRef | null;
+  setInspectedPlayer: (p: InspectedPlayerRef | null) => void;
   loading: boolean;
   statusText: string;
   errorText: string | null;
@@ -125,6 +140,7 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
   const [tradedPicks, setTradedPicks] = useState<TradedPick[]>([]);
   const [drafts, setDrafts] = useState<SleeperDraft[]>([]);
   const [playoffOdds, setPlayoffOdds] = useState<PlayoffOddsRow[]>([]);
+  const [seasonWeeks, setSeasonWeeks] = useState<SleeperMatchupEntry[][]>([]);
   const [news, setNews] = useState<NewsPayload | null>(null);
 
   const [rawMarket, setRawMarket] = useState<RawMarketPayload | null>(null);
@@ -147,6 +163,11 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
   const [sideA, setSideA] = useState<TeamAsset[]>([]);
   const [sideB, setSideB] = useState<TeamAsset[]>([]);
   const [partnerRid, setPartnerRid] = useState<number | null>(null);
+
+  const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false);
+  const [weightsModalOpen, setWeightsModalOpen] = useState<boolean>(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  const [inspectedPlayer, setInspectedPlayer] = useState<InspectedPlayerRef | null>(null);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [statusText, setStatusText] = useState<string>(
@@ -172,6 +193,28 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const weekProgress = useMemo(() => {
+    if (!activeLeague) return 0;
+    const inSeason =
+      activeLeague.status === "in_season" ||
+      (nflState && String(nflState.season) === String(activeLeague.season) && nflState.season_type === "regular");
+    if (!inSeason) return 0;
+    const curWk = nflState?.display_week || nflState?.week || activeLeague.settings?.leg || 1;
+    return Math.max(0, Math.min(1, (curWk - 1) / 18));
+  }, [activeLeague, nflState]);
+
   const market = useMemo(() => {
     if (!rawMarket || !pmapData || !activeLeague) return null;
     return buildMarketEngine(rawMarket, pmapData.players, pmapData.ts, activeLeague, weights);
@@ -179,8 +222,8 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
 
   const teams = useMemo(() => {
     if (!activeLeague || !market || !rosters.length) return [];
-    return buildTeamsFromSleeper(activeLeague, rosters, users, tradedPicks, market);
-  }, [activeLeague, market, rosters, users, tradedPicks]);
+    return buildTeamsFromSleeper(activeLeague, rosters, users, tradedPicks, market, weekProgress);
+  }, [activeLeague, market, rosters, users, tradedPicks, weekProgress]);
 
   const setViewRid = useCallback(
     (rid: number) => {
@@ -204,7 +247,6 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
         const exists = prev[kind].includes(assetId);
         const nextList = exists ? prev[kind].filter((id) => id !== assetId) : [...prev[kind], assetId];
         const next: LeagueAnnotations = { ...prev, [kind]: nextList };
-        // Ensure a player isn't simultaneously on Trade Block and Untouchable
         if (kind === "tradeBlockIds" && !exists) {
           next.untouchableIds = next.untouchableIds.filter((id) => id !== assetId);
         } else if (kind === "untouchableIds" && !exists) {
@@ -292,6 +334,7 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
         setUsers(usersRes);
         setTradedPicks(tradedRes);
         setDrafts(draftsRes);
+        setSeasonWeeks(allWeeks);
 
         const weekMap: Record<number, SleeperMatchupEntry[]> = {};
         allWeeks.forEach((arr, idx) => {
@@ -313,8 +356,14 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
         setMyRid(meRoster?.roster_id ?? null);
         setViewRidState(savedViewValid ? savedPrefs.viewRosterId : meRoster?.roster_id ?? null);
 
+        const inSeason =
+          lg.status === "in_season" ||
+          (nflSt && String(nflSt.season) === String(lg.season) && nflSt.season_type === "regular");
+        const curWk = nflSt?.display_week || nflSt?.week || lg.settings?.leg || 1;
+        const wkProg = inSeason ? Math.max(0, Math.min(1, (curWk - 1) / 18)) : 0;
+
         const tempEngine = buildMarketEngine(marketRes, playersRes.players, playersRes.ts, lg, weights);
-        const builtTeams = buildTeamsFromSleeper(lg, rostersRes, usersRes, tradedRes, tempEngine);
+        const builtTeams = buildTeamsFromSleeper(lg, rostersRes, usersRes, tradedRes, tempEngine, wkProg);
         setPlayoffOdds(runMonteCarloOdds(builtTeams, allWeeks, lg));
 
         setSideA([]);
@@ -526,6 +575,8 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     tradedPicks,
     drafts,
     playoffOdds,
+    seasonWeeks,
+    weekProgress,
     news,
     weights,
     updateWeights,
@@ -548,6 +599,14 @@ export function DynastyProvider({ children }: { children: React.ReactNode }) {
     partnerRid,
     setPartnerRid,
     loadTradeIntoCalculator,
+    aiDrawerOpen,
+    setAiDrawerOpen,
+    weightsModalOpen,
+    setWeightsModalOpen,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    inspectedPlayer,
+    setInspectedPlayer,
     loading,
     statusText,
     errorText,

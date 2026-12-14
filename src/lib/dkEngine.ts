@@ -2,6 +2,8 @@ import { norm } from "./dynastyEngine";
 import type {
   DkCompetition,
   DkEnrichedPlayer,
+  DkEntryRow,
+  DkEntrySlotValue,
   DkLineupSlot,
   DkPosition,
   DkRawDraftable,
@@ -360,8 +362,8 @@ export async function fetchDkSlate(draftGroupId: number, force = false): Promise
   return normalized;
 }
 
-function parseCsvLines(text: string): Array<Record<string, string>> {
-  const rows = text
+function parseCsvMatrix(text: string): string[][] {
+  return text
     .trim()
     .split(/\r?\n/)
     .map((line) => {
@@ -379,103 +381,189 @@ function parseCsvLines(text: string): Array<Record<string, string>> {
       }
       out.push(cur.trim());
       return out;
+    })
+    .filter((r) => r.some((cell) => cell.length > 0));
+}
+
+function parseEntrySlotCell(slotLabel: DkSlotLabel, rawText: string): DkEntrySlotValue {
+  const trimmed = (rawText || "").trim();
+  const locked = /\(LOCKED\)/i.test(trimmed);
+  const cleaned = trimmed.replace(/\s*\(LOCKED\)/gi, "").trim();
+  const idMatch = cleaned.match(/^(.*?)\s*\((\d+)\)\s*$/);
+  const playerName = idMatch ? idMatch[1].trim() : cleaned;
+  const playerDkId = idMatch ? Number(idMatch[2]) : null;
+  return {
+    slotLabel,
+    rawText: trimmed,
+    playerName,
+    playerDkId: playerDkId && Number.isFinite(playerDkId) ? playerDkId : null,
+    locked,
+  };
+}
+
+export interface DkCsvBundle {
+  slate: DkSlatePayload | null;
+  entries: DkEntryRow[];
+}
+
+export function parseDraftKingsCsvBundle(csvText: string, labelHint = "Imported DK CSV"): DkCsvBundle {
+  const matrix = parseCsvMatrix(csvText);
+  if (matrix.length < 2) {
+    throw new Error("The CSV file did not contain enough rows.");
+  }
+
+  const header = matrix[0].map((h) => h.trim());
+  const dataRows = matrix.slice(1);
+
+  const entryIdIdx = header.findIndex((h) => h.toLowerCase() === "entry id");
+  const contestNameIdx = header.findIndex((h) => h.toLowerCase() === "contest name");
+  const contestIdIdx = header.findIndex((h) => h.toLowerCase() === "contest id");
+  const entryFeeIdx = header.findIndex((h) => h.toLowerCase() === "entry fee");
+
+  const entries: DkEntryRow[] = [];
+  if (entryIdIdx >= 0) {
+    const slotCols: Array<{ idx: number; label: DkSlotLabel }> = [];
+    const validSlotLabels = new Set<DkSlotLabel>(["QB", "RB", "WR", "TE", "FLEX", "DST", "CPT"]);
+    for (let c = entryIdIdx + 1; c < header.length; c++) {
+      const rawH = header[c].toUpperCase();
+      if (!rawH || rawH === "INSTRUCTIONS") break;
+      if (validSlotLabels.has(rawH as DkSlotLabel)) {
+        slotCols.push({ idx: c, label: rawH as DkSlotLabel });
+      }
+    }
+    const entryMode: DkSlateMode = slotCols.some((s) => s.label === "CPT") ? "showdown" : "classic";
+
+    for (const row of dataRows) {
+      const eid = (row[entryIdIdx] || "").trim();
+      if (!eid || !/^\d+$/.test(eid)) continue;
+      entries.push({
+        entryId: eid,
+        contestName: contestNameIdx >= 0 ? row[contestNameIdx] || "" : "",
+        contestId: contestIdIdx >= 0 ? row[contestIdIdx] || "" : "",
+        entryFee: entryFeeIdx >= 0 ? row[entryFeeIdx] || "" : "",
+        mode: entryMode,
+        slots: slotCols.map((sc) => parseEntrySlotCell(sc.label, row[sc.idx] || "")),
+      });
+    }
+  }
+
+  // Locate salary-pool columns (works for both DKSalaries.csv and embedded pool inside DKEntries.csv)
+  const findCol = (names: string[], searchStart = 0) => {
+    for (let i = searchStart; i < header.length; i++) {
+      if (names.includes(header[i].toLowerCase())) return i;
+    }
+    return -1;
+  };
+  const poolStart = entryIdIdx >= 0 ? Math.max(0, findCol(["position", "pos"], entryIdIdx + 1)) : 0;
+  const colPos = findCol(["position", "pos"], poolStart);
+  const colName = findCol(["name", "displayname"], poolStart);
+  const colId = findCol(["id", "playerid"], poolStart);
+  const colRosterPos = findCol(["roster position"], poolStart);
+  const colSalary = findCol(["salary"], poolStart);
+  const colGameInfo = findCol(["game info"], poolStart);
+  const colTeam = findCol(["teamabbrev", "team"], poolStart);
+  const colFppg = findCol(["avgpointspergame", "fppg"], poolStart);
+
+  let slate: DkSlatePayload | null = null;
+  if (colPos >= 0 && colName >= 0 && colSalary >= 0) {
+    const isShowdown =
+      colRosterPos >= 0 &&
+      dataRows.some((r) => (r[colRosterPos] || "").toUpperCase().includes("CPT"));
+    const mode: DkSlateMode = isShowdown ? "showdown" : "classic";
+    const compMap = new Map<string, DkCompetition>();
+    const players: DkRawDraftable[] = [];
+    const validPos = new Set<DkPosition>(["QB", "RB", "WR", "TE", "K", "DST"]);
+
+    dataRows.forEach((r, idx) => {
+      const posRaw = (r[colPos] || "").toUpperCase() as DkPosition;
+      if (!validPos.has(posRaw)) return;
+      const rosterPos = colRosterPos >= 0 ? (r[colRosterPos] || "").toUpperCase() : "";
+      const isCaptain = isShowdown && rosterPos.includes("CPT");
+      const name = (r[colName] || "").trim();
+      const dkId = colId >= 0 ? Number(r[colId] || 900000 + idx) : 900000 + idx;
+      const salary = Number(String(r[colSalary] || "0").replace(/[$,]/g, "")) || 0;
+      const fppg = colFppg >= 0 ? Number(r[colFppg] || 0) || 0 : 0;
+      const team = colTeam >= 0 ? (r[colTeam] || "").toUpperCase() : "";
+      const gameInfo = colGameInfo >= 0 ? r[colGameInfo] || "" : "";
+      const matchupMatch = gameInfo.match(/^([A-Z]{2,4}@[A-Z]{2,4})/);
+      const matchup = matchupMatch ? matchupMatch[1].replace("@", " @ ") : `${team} Game`;
+
+      const parts = matchup.split("@").map((s) => s.trim());
+      const awayTeam = parts[0] || team;
+      const homeTeam = parts[1] || "";
+      const opp = team === awayTeam ? homeTeam : awayTeam;
+
+      if (!compMap.has(matchup)) {
+        compMap.set(matchup, {
+          competitionId: 1000 + compMap.size,
+          name: matchup,
+          awayTeam,
+          homeTeam,
+          startTime: "",
+          venue: labelHint,
+          isDome: false,
+          weatherIcon: null,
+        });
+      }
+      const comp = compMap.get(matchup)!;
+      if (!name || salary <= 0) return;
+
+      players.push({
+        draftableId: dkId * 10 + (isCaptain ? 1 : 0),
+        playerId: dkId,
+        playerDkId: dkId,
+        displayName: name,
+        shortName: name,
+        position: posRaw,
+        rosterSlotId: isCaptain ? 511 : isShowdown ? 512 : 66,
+        isCaptain,
+        flexEligible: isShowdown ? !isCaptain : ["RB", "WR", "TE"].includes(posRaw),
+        salary,
+        flexBaseSalary: isCaptain ? Math.round(salary / 1.5 / 100) * 100 : salary,
+        teamAbbreviation: team,
+        opponentAbbreviation: opp,
+        isHome: team === homeTeam,
+        competitionId: comp.competitionId,
+        matchup,
+        startTime: "",
+        isDome: false,
+        fppg: Math.round(fppg * 10) / 10,
+        oprk: "—",
+        oprkRank: null,
+        oprkQuality: null,
+        status: "None",
+        newsStatus: "",
+        playerImage: null,
+      });
     });
-  const header = rows.shift() || [];
-  return rows
-    .filter((r) => r.some((cell) => cell.length > 0))
-    .map((r) => Object.fromEntries(header.map((k, i) => [k.trim(), r[i] ?? ""])));
+
+    if (players.length > 0) {
+      slate = {
+        draftGroupId: Date.now(),
+        mode,
+        salaryCap: 50000,
+        cachedAt: Date.now(),
+        ttlMs: 0,
+        source: "csv-import",
+        competitions: Array.from(compMap.values()),
+        players,
+      };
+    }
+  }
+
+  if (!slate && !entries.length) {
+    throw new Error("No valid DraftKings salaries or DKEntries rows found in that CSV.");
+  }
+
+  return { slate, entries };
 }
 
 export function parseDraftKingsCsv(csvText: string, labelHint = "Imported DK CSV"): DkSlatePayload {
-  const rows = parseCsvLines(csvText);
-  if (!rows.length) {
-    throw new Error("The CSV file did not contain any player rows.");
+  const bundle = parseDraftKingsCsvBundle(csvText, labelHint);
+  if (!bundle.slate) {
+    throw new Error("The CSV file did not contain salary pool rows.");
   }
-
-  const isShowdown = rows.some((r) => (r["Roster Position"] || "").toUpperCase().includes("CPT"));
-  const mode: DkSlateMode = isShowdown ? "showdown" : "classic";
-  const compMap = new Map<string, DkCompetition>();
-  const players: DkRawDraftable[] = [];
-  const validPos = new Set<DkPosition>(["QB", "RB", "WR", "TE", "K", "DST"]);
-
-  rows.forEach((r, idx) => {
-    const posRaw = (r.Position || r.Pos || "").toUpperCase() as DkPosition;
-    if (!validPos.has(posRaw)) return;
-    const rosterPos = (r["Roster Position"] || "").toUpperCase();
-    const isCaptain = isShowdown && rosterPos.includes("CPT");
-    const name = (r.Name || r.DisplayName || "").trim();
-    const dkId = Number(r.ID || r.PlayerId || 900000 + idx);
-    const salary = Number(String(r.Salary || "0").replace(/[$,]/g, "")) || 0;
-    const fppg = Number(r.AvgPointsPerGame || r.FPPG || 0) || 0;
-    const team = (r.TeamAbbrev || r.Team || "").toUpperCase();
-    const gameInfo = r["Game Info"] || "";
-    const matchupMatch = gameInfo.match(/^([A-Z]{2,4}@[A-Z]{2,4})/);
-    const matchup = matchupMatch ? matchupMatch[1].replace("@", " @ ") : `${team} Game`;
-
-    const parts = matchup.split("@").map((s) => s.trim());
-    const awayTeam = parts[0] || team;
-    const homeTeam = parts[1] || "";
-    const opp = team === awayTeam ? homeTeam : awayTeam;
-
-    if (!compMap.has(matchup)) {
-      compMap.set(matchup, {
-        competitionId: 1000 + compMap.size,
-        name: matchup,
-        awayTeam,
-        homeTeam,
-        startTime: "",
-        venue: labelHint,
-        isDome: false,
-        weatherIcon: null,
-      });
-    }
-    const comp = compMap.get(matchup)!;
-
-    if (!name || salary <= 0) return;
-
-    players.push({
-      draftableId: dkId * 10 + (isCaptain ? 1 : 0),
-      playerId: dkId,
-      playerDkId: dkId,
-      displayName: name,
-      shortName: name,
-      position: posRaw,
-      rosterSlotId: isCaptain ? 511 : isShowdown ? 512 : 66,
-      isCaptain,
-      flexEligible: isShowdown ? !isCaptain : ["RB", "WR", "TE"].includes(posRaw),
-      salary,
-      flexBaseSalary: isCaptain ? Math.round(salary / 1.5 / 100) * 100 : salary,
-      teamAbbreviation: team,
-      opponentAbbreviation: opp,
-      isHome: team === homeTeam,
-      competitionId: comp.competitionId,
-      matchup,
-      startTime: "",
-      isDome: false,
-      fppg: Math.round(fppg * 10) / 10,
-      oprk: "—",
-      oprkRank: null,
-      oprkQuality: null,
-      status: "None",
-      newsStatus: "",
-      playerImage: null,
-    });
-  });
-
-  if (!players.length) {
-    throw new Error("No valid DraftKings NFL salaries found in that CSV.");
-  }
-
-  return {
-    draftGroupId: Date.now(),
-    mode,
-    salaryCap: 50000,
-    cachedAt: Date.now(),
-    ttlMs: 0,
-    source: "csv-import",
-    competitions: Array.from(compMap.values()),
-    players,
-  };
+  return bundle.slate;
 }
 
 function calcSleeperDkProjection(stats: Record<string, number>, pos: Position): number {
@@ -1031,6 +1119,8 @@ function optimizeClassic(params: {
 
   const minTotalSal = salaryCap * minSalaryPct;
 
+  const impliedTotals = computeImpliedGameTotals(players);
+
   const evaluateStackBonus = (lineup: DkEnrichedPlayer[]): { valid: boolean; bonus: number } => {
     if (stackStrategy === "none") return { valid: true, bonus: 0 };
     const qb = lineup.find((p) => p.position === "QB");
@@ -1056,9 +1146,16 @@ function optimizeClassic(params: {
     }
     if (stackStrategy === "game_stack") {
       if (sameTeamCatchers.length === 0 || bringBacks.length === 0) return { valid: false, bonus: 0 };
+      const gameTotal = impliedTotals.get(qb.competitionId) ?? 45.0;
+      const envScale = Math.max(0, Math.min(1, (gameTotal - 39) / 14));
+      const dynamicBase = 2.5 + envScale * 3.5;
       return {
         valid: true,
-        bonus: 4.0 + (sameTeamCatchers.length >= 2 ? 1.0 : 0) + (sameTeamRb.length > 0 ? 0.3 : 0),
+        bonus:
+          Math.round(
+            (dynamicBase + (sameTeamCatchers.length >= 2 ? 1.0 : 0) + (sameTeamRb.length > 0 ? 0.3 : 0)) *
+              100
+          ) / 100,
       };
     }
     return { valid: true, bonus: 0 };
@@ -1285,6 +1382,40 @@ function assignPlayersToClassicSlots(picks: DkEnrichedPlayer[]): DkLineupSlot[] 
   return slots;
 }
 
+export function computeImpliedGameTotals(players: DkEnrichedPlayer[]): Map<number, number> {
+  const byCompTeam = new Map<number, Map<string, DkEnrichedPlayer[]>>();
+  for (const p of players) {
+    if (p.isCaptain || !p.competitionId || !p.teamAbbreviation) continue;
+    let tMap = byCompTeam.get(p.competitionId);
+    if (!tMap) {
+      tMap = new Map();
+      byCompTeam.set(p.competitionId, tMap);
+    }
+    const arr = tMap.get(p.teamAbbreviation) || [];
+    arr.push(p);
+    tMap.set(p.teamAbbreviation, arr);
+  }
+
+  const out = new Map<number, number>();
+  for (const [compId, tMap] of byCompTeam.entries()) {
+    let total = 0;
+    for (const roster of tMap.values()) {
+      const topQb = roster
+        .filter((x) => x.position === "QB")
+        .sort((a, b) => b.effectiveProj - a.effectiveProj)[0]?.effectiveProj ?? 16.5;
+      const topSkill = roster
+        .filter((x) => x.position === "RB" || x.position === "WR" || x.position === "TE")
+        .sort((a, b) => b.effectiveProj - a.effectiveProj)
+        .slice(0, 3)
+        .reduce((s, x) => s + x.effectiveProj, 0);
+      total += 6.5 + topQb * 0.4 + topSkill * 0.22;
+    }
+    if (tMap.size === 1) total *= 2;
+    out.set(compId, Math.round(total * 10) / 10);
+  }
+  return out;
+}
+
 export function exportLineupsToDkCsv(lineups: DkSavedLineup[]): string {
   if (!lineups.length) return "";
   const isShowdown = lineups[0].mode === "showdown";
@@ -1302,3 +1433,36 @@ export function exportLineupsToDkCsv(lineups: DkSavedLineup[]): string {
   );
   return [header.join(","), ...rows].join("\n");
 }
+
+export function exportEntriesToDkCsv(
+  entries: Array<{
+    entryId: string;
+    contestName: string;
+    contestId: string;
+    entryFee: string;
+    slots: DkLineupSlot[];
+  }>
+): string {
+  if (!entries.length) return "";
+  const slotLabels = entries[0].slots.map((s) => s.slotLabel);
+  const header = ["Entry ID", "Contest Name", "Contest ID", "Entry Fee", ...slotLabels];
+  const esc = (v: string) => `"${String(v || "").replace(/"/g, '""')}"`;
+  const rows = entries.map((e) => {
+    const slotCells = e.slots.map((s) => {
+      if (!s.player) return "";
+      const cell = s.player.playerDkId
+        ? `${s.player.displayName} (${s.player.playerDkId})`
+        : s.player.displayName;
+      return esc(cell);
+    });
+    return [
+      esc(e.entryId),
+      esc(e.contestName),
+      esc(e.contestId),
+      esc(e.entryFee),
+      ...slotCells,
+    ].join(",");
+  });
+  return [header.join(","), ...rows].join("\n");
+}
+

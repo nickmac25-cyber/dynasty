@@ -62,11 +62,12 @@ Dynasty Desk Pro runs seamlessly across both a full-stack Node/Express runtime a
                                               └────────────────────────────────────────────┘
 ```
 
-- **Unified Single-Sidebar Navigation**: `src/lib/navigation.ts` and `src/components/Shell.tsx` consolidate all workspaces into one sidebar (mobile slide-over drawer + desktop rail) organized into four sections:
-  - **Weekly Prep**: *Things To Do*, *Start / Sit Lineups*, *Waiver Wire Lab*
+- **Unified Single-Sidebar Navigation & Global Overlays**: `src/lib/navigation.ts` and `src/components/Shell.tsx` consolidate the workspace into **11 crisp destinations** across four sections plus three global topbar overlays:
+  - **Weekly Prep**: *Today* (`Things To Do`), *Start / Sit Lineups*, *Waiver Wire Lab*
   - **Weekly DFS**: *DraftKings DFS* (accessible immediately without connecting a Sleeper account)
-  - **Roster & Trades**: *Roster, Taxi & News*, *Trade Calculator*, *Trade Finder*, *Trade Hub & Grades*
-  - **League & Draft**: *Team Audit & Ranks*, *Power, Age & Odds*, *Draft Capital*, *Draft Room & Rookies*, *Mock Draft Sim*, *Franchise History*, *AI GM & Weights*
+  - **Roster & Trades**: *Roster, Taxi & News*, *Trade Calculator*, *Trade Market* (`Recommended Deals` | `League Needs Matrix` | `Completed Grades`)
+  - **League & Draft**: *League Power & Audit* (Monte Carlo odds, 3-yr trajectory & expandable positional rooms), *Draft Central* (3-yr pick war chests, Rookie Big Board & live Sleeper draft), *Mock Draft Sim*, *Franchise History*
+  - **Global Overlays (Topbar)**: **`⌘K` / `Ctrl+K` Command Palette** (instant player lookup, 6-source consensus bar, continuous 3-yr age curve & 1-click Trade/Tag actions), **Weights Modal** (6-source sliders), and **Ask AI GM Slide-Over Drawer** (context-aware Gemini chat grounded with active view, inspected player, and active trade calculator deal).
 
 ---
 
@@ -86,42 +87,42 @@ Dynasty Desk Pro runs seamlessly across both a full-stack Node/Express runtime a
 │   └── deploy-pages.yml                   # Builds & deploys ./dist to GitHub Pages
 └── src/
     ├── App.tsx                            # Root routing across Command Center, standalone views, and DraftKings gate bypass
-    ├── context/DynastyContext.tsx         # Global Sleeper session, league bundle loader, weekly context, annotations & persistence
+    ├── context/DynastyContext.tsx         # Global Sleeper session, league bundle loader, weekly context, annotations, overlays & persistence
     ├── types/dynasty.ts                   # Shared TypeScript interfaces (Market, Roster, WeeklyContext, DraftKings, Todo)
     ├── hooks/useMediaQuery.ts             # Responsive breakpoint hook
     ├── components/
-    │   ├── Shell.tsx                      # Unified responsive sidebar, team switcher, posture override selector & topbar
+    │   ├── Shell.tsx                      # Unified responsive sidebar, topbar actions (Search ⌘K, Weights, DFS, Ask AI GM), & mobile nav
     │   ├── CommandCenter.tsx              # Header KPI bar, season/week controls & active command tab host
+    │   ├── CommandPalette.tsx             # Global ⌘K / Ctrl+K Spotlight player search, consensus inspection & instant trade/tag actions
+    │   ├── AiGmDrawer.tsx                 # Context-aware right slide-over Gemini AI GM drawer (page, inspected player & trade context)
+    │   ├── WeightsModal.tsx               # 6-source market weight customization modal
+    │   ├── ConsensusRangeBar.tsx          # Compact & full 6-source market consensus spread bar (min/max/blended)
     │   ├── OfflineIndicator.tsx           # Network connectivity indicator
     │   ├── PWAInstallButton.tsx           # Install prompt handler
     │   ├── command/
     │   │   ├── TodoTab.tsx                # Daily prioritized action feed + dismissal/strong-conviction escalation UI
-    │   │   ├── LineupTab.tsx              # Expert Start/Sit worksheet, strategy mode toggle & matchup breakdown
+    │   │   ├── LineupTab.tsx              # Expert Start/Sit worksheet, xFP Luck Delta pills, strategy toggle & matchup breakdown
     │   │   ├── WaiverTab.tsx              # Waiver Wire Lab (positional need bar, FAAB bids, add/drop pairs, IR/Taxi alerts)
-    │   │   ├── RosterHubTab.tsx           # Full roster inventory, Trade Block/Untouchable/Target tags, 24h Sleeper news
-    │   │   ├── TradeCalculatorTab.tsx     # Dual-side trade evaluator, stud/3-yr deltas, smart targets & AI pitch writer
-    │   │   ├── TradeFinderTab.tsx         # Automated win-win, pick-liquidation, youth-pivot & 2-for-1 trade scanner
-    │   │   ├── AuditTab.tsx               # Power rankings & positional strength bars vs. league average
-    │   │   ├── DraftRoomTab.tsx           # Live Sleeper draft pick tracker + Rookie Big Board
-    │   │   └── AiAdvisorTab.tsx           # Multi-turn Gemini AI GM chat + 6-source market weight sliders
+    │   │   ├── RosterHubTab.tsx           # Full roster inventory, 6-source consensus bars, Trade Block/Hold/Target tags & 24h news
+    │   │   └── TradeCalculatorTab.tsx     # Dual-side trade evaluator, normalized Cornerstone Index, Simulate Season Impact & AI pitch
     │   └── views/
-    │       ├── DraftKingsView.tsx         # Standalone Classic & Showdown DFS optimizer, slate selector, pool & CSV tools
-    │       ├── PowerMatrixView.tsx        # Contender archetypes, Monte Carlo playoff odds table, 3-yr SVG value chart
-    │       ├── TradeHubView.tsx           # Mutual positional matchmaker & graded historical trades leaderboard
-    │       ├── DraftCapitalView.tsx       # 3-year pick war chest inventory ranked across all league managers
-    │       ├── MockDraftView.tsx          # Interactive multi-round rookie mock draft with CPU AI & pick trade-up desk
+    │       ├── DraftKingsView.tsx         # Standalone Classic & Showdown DFS optimizer, DKEntries.csv late-swap, pool & CSV tools
+    │       ├── PowerAuditView.tsx         # Unified Monte Carlo playoff odds, 3-yr SVG trajectory chart & expandable positional room bars
+    │       ├── TradeMarketView.tsx        # Unified Recommended Deals, Mutual Positional Needs Matrix & Graded Trade Ledger
+    │       ├── DraftCentralView.tsx       # Unified 3-year pick war chest inventory, Rookie Big Board & live Sleeper draft tracker
+    │       ├── MockDraftView.tsx          # Interactive multi-round rookie mock draft with CPU AI & inline Trade-Up Offer popover
     │       └── HistoryView.tsx            # Multi-season linked Sleeper league history & championship trophy case
     └── lib/
-        ├── navigation.ts                  # Single unified navigation hierarchy & active state helpers
+        ├── navigation.ts                  # Consolidated 11-view navigation hierarchy & active state helpers
         ├── persistence.ts                 # localStorage serialization for preferences, weights, tags, dismissals & DK lineups
         ├── staticFallback.ts              # Client-side API fallback & market-data.json synthesis when Express isn't running
-        ├── dynastyEngine.ts               # 6-source market blender, pick curve, age cliffs, optimal starters & Monte Carlo sim
+        ├── dynastyEngine.ts               # 6-source market blender, pick curve, continuous age curves, normalized cornerstone & Monte Carlo sim
         ├── leagueAnalysis.ts              # Shared Team Posture & Archetype evaluator + Positional Room Need scorer
-        ├── startSitEngine.ts              # Expected Usage (xFP) Start/Sit model, DvP adjustments & H2H spread strategy
+        ├── startSitEngine.ts              # Expected Usage (xFP) Start/Sit model, continuous DvP Z-curve, luck deltas & H2H spread strategy
         ├── waiverEngine.ts                # Posture-aware waiver scorer, Real Ball Volume gate, rebuild filter & FAAB calculator
         ├── tradeEngine.ts                 # Trade deadline tracker & multi-angle league trade generator
         ├── todoEngine.ts                  # Daily priority aggregator, rebuild guards & dismissal/escalation state machine
-        └── dkEngine.ts                    # DraftKings slate normalizer, DK scoring projection blend, beam/DFS cap solvers & CSV I/O
+        └── dkEngine.ts                    # DraftKings slate normalizer, implied game-total stacking, beam/DFS cap solvers & DKEntries late-swap CSV I/O
 ```
 
 ---
@@ -183,14 +184,14 @@ Players missing from FantasyCalc are resolved across Sleeper IDs (`bySid`) or no
 
 ### Age Curves, Depreciation Cliffs & Flags
 
-`projV(asset, yearsOut)` compounds positional aging multipliers iteratively across $t \in [0, \text{yearsOut}-1]$ starting at `floor(age)` (picks do not depreciate over time):
+`projV(asset, yearsOut, weekProgress)` evaluates a **smooth piecewise-linear continuous aging curve** (`AGE_F`) anchored at positional breakpoints starting from fractional age `age + weekProgress * 0.45` (incorporating current NFL week progress so players never suffer abrupt overnight birthday cliffs; picks do not depreciate over time):
 
-| Position | Age Cliff (`CLIFF`) | Annual Multiplier Function (`AGE_F`) |
+| Position | Age Cliff (`CLIFF`) | Continuous Piecewise Anchor Curve (`AGE_F`) |
 | :--- | :--- | :--- |
-| **QB** | `34` | `<=33: 1.00`, `34–36: 0.88`, `37+: 0.72` |
-| **RB** | `26` | `<=23: 1.04`, `24–25: 1.00`, `26: 0.90`, `27: 0.80`, `28+: 0.68` |
-| **WR** | `29` | `<=24: 1.03`, `25–28: 1.00`, `29: 0.90`, `30: 0.82`, `31+: 0.70` |
-| **TE** | `30` | `<=25: 1.03`, `26–30: 1.00`, `31: 0.90`, `32+: 0.75` |
+| **QB** | `34` | `(22→1.02), (26→1.01), (32→1.00), (34→0.92), (36→0.85), (38→0.72), (41→0.58)` |
+| **RB** | `26` | `(21→1.05), (23→1.03), (24.5→1.00), (26→0.91), (27→0.81), (28.5→0.68), (31→0.52)` |
+| **WR** | `29` | `(21→1.04), (24→1.02), (27→1.00), (29→0.91), (30.5→0.82), (32→0.70), (34→0.56)` |
+| **TE** | `30` | `(22→1.04), (25→1.02), (28→1.00), (30→0.94), (31.5→0.86), (33→0.74), (35→0.60)` |
 
 - **Portfolio Weighted Age (`wAge`)**: Player age weighted by `max(500, v)` so deep bench scrubs don't skew core timeline age.
 - **Core Cliff Count (`cliffCount`)**: Count of players with `v >= 2000` and `age >= CLIFF[pos]`.
@@ -201,13 +202,15 @@ Players missing from FantasyCalc are resolved across Sleeper IDs (`bySid`) or no
   - `Buy Dip` (`buy`): `trend30d < -400 && age < cliff - 2`
   - `Polarizing` (`vol`): DynastyProcess FantasyPros `ecr_sd >= 16`
 
-### Stud-Adjusted Trade Value Curve
+### Stud-Adjusted Trade Value Curve & Normalized Cornerstone Index
 
-To stop multi-player bench packages (e.g., 3-for-1 depth swaps) from falsely grading equal to an elite cornerstones, `studAdj(list)` applies a super-linear exponent (`1.8`):
+To stop multi-player bench packages (e.g., 3-for-1 depth swaps) from falsely grading equal to an elite cornerstone, `studAdj(list)` applies a super-linear exponent (`1.8`):
 
 $$\text{studAdj}(S) = \sum_{a \in S} \left(\frac{a.v}{100}\right)^{1.8}$$
 
-For example, a `9,000`-value cornerstone scores `(90)^1.8 = 3,294`, whereas three `3,000`-value depth pieces (`9,000` raw total) score `3 * (30)^1.8 = 1,368`—making the stud disparity immediately visible in `TradeCalculatorTab`.
+For example, a `9,000`-value cornerstone scores `(90)^1.8 = 3,294`, whereas three `3,000`-value depth pieces (`9,000` raw total) score `3 * (30)^1.8 = 1,368`. `cornerstoneIndex(list)` normalizes this output onto an intuitive **`0–10,000`** display scale anchored against a `10,000`-value elite player (`min(10000, round((studAdj / 100^1.8) * 10000))`) and renders a **Cornerstone Concentration Bar** inside `TradeCalculatorTab`.
+
+`TradeCalculatorTab` also includes an interactive **Simulate Season Impact** toggle that clones the league rosters with the proposed swap applied, recalculates optimal starters, and runs a 500-iteration `runMonteCarloOdds` delta showing exact **Playoff Odds (`+/- %`)**, **First-Round Bye Odds**, and **3-Year Roster Value** changes.
 
 Trade fairness verdicts classify raw percentage gaps (`|rawB - rawA| / max(rawA, rawB)`):
 - `<= 7%`: **Fair Deal** (with Stud-Adjusted Edge tiebreaker)
@@ -275,11 +278,12 @@ Implemented in `src/lib/startSitEngine.ts`. Crucially, **Sleeper projections are
    - **$\ge 2$ Active Games**: `0.54 * weightedExpectedUsage + 0.31 * weightedActual + 0.15 * talentAnchor + snapRoleAdj + highSnapBonus`
    - **1 Active Game**: `0.38 * weightedExpectedUsage + 0.27 * weightedActual + 0.35 * talentAnchor + snapRoleAdj`
    - **0 Active Games**: `0.65 * talentAnchor + 0.35 * sleeperProj` (or `talentAnchor` alone), where `talentAnchor` maps dynasty value `v` on concave `0.62–0.65` power curves adjusted for PPR/TEP/PassTD settings.
-5. **Role, Pace & Matchup Modifiers**:
+5. **Role, Pace & Continuous DvP Modifiers**:
    - **Snap Trend (`snapRoleAdj`)**: `clamp(-1.6, 2.0, snapDelta * 0.06)`, plus `+0.6` for `>=80%` snap share and `-0.7` for `<35%`.
    - **Offensive Pace (`paceAdj`)**: Derived from average team offensive snaps/game across recent logs (`>=66: +0.55`, `<=57: -0.45`).
-   - **DvP Adjustment**: Ranks `1–6` (**Smash** `+2.0`), `7–12` (**Favorable** `+1.05`), `13–20` (`0`), `21–26` (`-0.75`), `27–32` (**Tough** `-1.75`), plus optional `matchups.json` scheme modifier clamped to `[-1.2, +1.2]`.
+   - **Continuous DvP Curve**: Replaces discrete rank buckets with a smooth linear Z-curve `clamp(-2.0, 2.0, (16.5 - dvpRank) * 0.13)` (still labeled `Smash` for ranks `<=6`, `Favorable` `<=12`, `Tough` `>=27`), plus optional `matchups.json` scheme modifier clamped to `[-1.2, +1.2]`.
    - **Injury Penalties**: `OUT/IR/PUP/SUS/NA` or Bye = `0`; `DOUBTFUL` = `0.25x` EV (`-3.0` penalty, `0.25x` floor); `QUESTIONABLE` = `-1.0` EV (`0.76x` floor).
+   - **xFP Luck Delta (`xfpDelta = xfpAvg - recentAvg`)**: Tracked per player across recent games and surfaced in `LineupTab.tsx` as emerald **`+X.X Unlucky`** (positive regression candidate) or amber **`-X.X TD Dep`** pills to explain why Expected Usage overrides raw box-score luck or Sleeper projections.
 6. **Empirical Floor, Ceiling & Strategy Modes**:
    - Empirical standard deviation clamped to `[0.18 * proj, 0.62 * proj]`: `floor = (proj - 0.78 * std) * injFloorPenalty`, `ceiling = proj + 1.15 * std + max(0, matchupAdj) * 0.8 + (airYards/g >= 75 ? 1.1 : 0)`.
    - **`auto` Strategy Selector**: Computes base H2H spread (`myOptimalProj - oppProj`): spreads `>= +10` automatically switch to **`floor`** mode (`0.52 * proj + 0.42 * floor + 1.3 * highSnapBonus + 1.4 * qPenalty`); spreads `<= -10` switch to **`ceiling`** mode (`0.52 * proj + 0.42 * ceil + 0.5 * max(0, matchupAdj) + 0.6 * qPenalty`); spreads inside `(-10, +10)` run **`balanced`**.
@@ -302,14 +306,16 @@ Implemented in `src/lib/waiverEngine.ts`. Evaluates all unrostered NFL skill pla
    - **Rebuild Guardrails**: Applies `-28` penalty if `age >= 26 && dynastyVal < 1800`, `-25` penalty to low-value TEs (`age >= 25` or unknown, `dynastyVal < 1500`), and `-16` if lacking real ball volume (`dynastyVal < 1100`, non-IR). Concrete `topMoves` on rebuilders additionally require `age <= 24 || dynastyVal >= 1200`, block low-target TEs (`< 3.5 targets/g && dynastyVal < 1500`), and protect `<=24yo` bench stashes from being dropped (`d.age <= 24 && valDiff < 250` disallowed).
 3. **FAAB Bid Sizing & Drop Candidates**: Computes tiered FAAB bids (`1%–45%` of budget), identifies optimal expendable bench drops (`dropScore`), detects RB handcuff fits to your rostered RB1s/2s (`handcuffToMyRb`), and emits free **IR / Taxi Slot Optimization** moves.
 
-### Smart Trade Finder, Trade Hub & Historical Trade Grades
+### Trade Market (Smart Deals, Needs Matrix & Historical Grades)
+
+Consolidated inside `src/components/views/TradeMarketView.tsx` using segmented views (`Recommended Deals` | `League Needs Matrix` | `Completed Grades`):
 
 - **Trade Finder (`src/lib/tradeEngine.ts`)**: Checks Sleeper `trade_deadline` (`passed`, `final-week`, `approaching <= 2 wks`, `open`, `no-deadline`), skips untouchable assets (`annotations.untouchableIds`), boosts Trade Block & Target tags (`annotations.tradeBlockIds`, `targetIds`), and evaluates partners across four deal archetypes verified via `calcOptimalStarters`:
   1. **Rebuilder / Retooler Vet-for-Pick(s)**: Sells near-cliff vets (`age >= cliff - 2`, `v >= 1800`) to contending teams for 1st/2nd round picks (`<= 16%` gap) or 2-pick packages (`vet.v >= 2800`, `<= 14%` gap) where the contender gains `>= +150` optimal starter value.
   2. **Age-Window Vet-to-Youth Pivot**: Flips an aging vet for a `<=24yo` player (`v >= 88%` of vet, `<= 14%` gap) when the contender gains `>= +100` starter value.
   3. **Contender Pick(s)-for-Starter**: Spends 1 or 2 picks (`<= 14%` / `<= 12%` gap) from non-contenders for difference-makers yielding `>= +450` starter value.
   4. **Positional 1-for-1 Arbitrage & 2-for-1 Stud Consolidation**: Cross-position 1-for-1s (`<= 12%` gap, `>= +200` starter gain for you, `>= 0` for partner; strictly youth-preserving on rebuilders) and 2-for-1 consolidations (`<= 11%` gap, `>= +400` starter gain, non-rebuilders only).
-- **Trade Hub (`src/components/views/TradeHubView.tsx`)**: Pairs surplus positional rooms (`ratioToMedian >= 1.08`) against rival needs (`<= 0.92`) with one-click handoff into the calculator, plus a **Manager Trade Savvy Leaderboard** and **Completed Trade Ledger** grading past league trades at live 6-source values:
+- **League Needs Matrix & Completed Grades**: Pairs surplus positional rooms (`ratioToMedian >= 1.08`) against rival needs (`<= 0.92`) with one-click handoff into `TradeCalculatorTab`, alongside a **Manager Trade Savvy Leaderboard** and **Completed Trade Ledger** grading past league trades at live 6-source values:
   - `> +1800`: **A+** | `+701..1800`: **A** | `-700..+700`: **B (Fair)** | `-1800..-701`: **C** | `< -1800`: **D**
 
 ### Daily Things To Do Engine & Conviction Escalation
@@ -329,7 +335,7 @@ Implemented in `src/lib/todoEngine.ts`. Refreshes daily (`YYYY-MM-DD` local day 
 
 ### Rookie Mock Draft Simulator & Franchise History
 
-- **`MockDraftView.tsx`**: Supports official Sleeper `slot_to_roster_id` order or projected ordering (`Standings + MaxPF`, `Record & PF`, `Roster Value`), traded pick ownership across 3–5 rounds, `PROSPECT_CLASSES` (`2027` / `2028`), 3 CPU AI drafting modes (**BPA** `100%` value, **Balanced** `70/30` using `mockNeedMult`, **Team Need** `50/50`), auto-sim / sim-to-pick / undo, and live unmade-pick trade-up/down gap simulation.
+- **`MockDraftView.tsx`**: Supports official Sleeper `slot_to_roster_id` order or projected ordering (`Standings + MaxPF`, `Record & PF`, `Roster Value`), traded pick ownership across 3–5 rounds, `PROSPECT_CLASSES` (`2027` / `2028`), 3 CPU AI drafting modes (**BPA** `100%` value, **Balanced** `70/30` using `mockNeedMult`, **Team Need** `50/50`), auto-sim / sim-to-pick / undo, and clicking any unmade CPU pick opens an inline **Trade Up Offer** popover pre-populated with fair 1-pick and 2-pick packages from your draft inventory.
 - **`HistoryView.tsx`**: Walks `previous_league_id` up to 12 linked Sleeper seasons, reading `winners_bracket` (`p === 1`) and cumulative owner stats for career W-L, Win %, Championships, and Total Points.
 
 ---
@@ -338,9 +344,10 @@ Implemented in `src/lib/todoEngine.ts`. Refreshes daily (`YYYY-MM-DD` local day 
 
 Implemented in `src/lib/dkEngine.ts` and `src/components/views/DraftKingsView.tsx`, and directly accessible from the unified sidebar without connecting a Sleeper league.
 
-### Slate Discovery & Live Normalization
+### Slate Discovery, Live Normalization & Post-Lock Late Swap
 
-- Automatically polls DraftKings live salaries every **120 seconds** (`DK_SLATES_TTL = 5m`, `DK_SLATE_TTL = 2m`) with manual **Refresh Prices**, **Import DK CSV** (`DKSalaries.csv`), and **Export DK CSV** (`"Name (playerDkId)"`).
+- Automatically polls DraftKings live salaries every **120 seconds** (`DK_SLATES_TTL = 5m`, `DK_SLATE_TTL = 2m`) with manual **Refresh Prices**, **Import DK CSV** (`DKSalaries.csv` or post-lock `DKEntries.csv`), and **Export DK CSV** (`"Name (playerDkId)"`).
+- **`DKEntries.csv` Late-Swap Support (`parseDraftKingsCsvBundle` & `exportEntriesToDkCsv`)**: Automatically detects `Entry ID`, `Contest Name`, `Contest ID`, `Entry Fee`, and pre-filled `(LOCKED)` / started player slots from DraftKings `DKEntries.csv` exports, imports the embedded salary pool, locks any already-started slots in place, re-optimizes only remaining unlocked slots around the `$50,000` cap, and exports a compliant `DKEntries.csv` ready for DraftKings bulk upload.
 - Supports both **Classic 9-Man (`$50,000` cap)** (`QB, RB, RB, WR, WR, WR, TE, FLEX, DST`) and **Showdown Captain Mode (`$50,000` cap)** (`CPT` at `1.5x` salary/points + `5 FLEX`).
 - Maps DraftKings team aliases (`JAC -> JAX`, `WSH -> WAS`, `LA -> LAR`) to Sleeper IDs for live stat enrichment.
 
@@ -361,13 +368,13 @@ Implemented in `src/lib/dkEngine.ts` and `src/components/views/DraftKingsView.ts
 
 ### Classic 9-Man Beam-Search & Showdown Branch-and-Bound Solvers
 
-`optimizeDkLineup` enforces strict `$50,000` cap, user **Locks**, **Exclusions**, objective (`Cash / Median Proj` vs `GPP Ceiling`), and an optional **90% Salary Floor (`$45,000+`)**:
+`optimizeDkLineup` enforces strict `$50,000` cap, user **Locks** (including post-lock `DKEntries.csv` locked slots), **Exclusions**, objective (`Cash / Median Proj` vs `GPP Ceiling`), and an optional **90% Salary Floor (`$45,000+`)**:
 
 - **Classic Beam-Search (`optimizeClassic`)**:
   - Enumerates valid `FLEX` positional assignments (`RB / WR / TE`), builds Pareto-bucketed positional combinations (top 10 per `$800` salary bucket), merges `(RB+TE)` pairs (top 18 per `$700` bucket), pairs `QB + DST` (applying a `-1.5` correlation penalty if your DST faces your QB), and joins with `WR` combos.
-  - Enforces **Stack Strategies** (gracefully relaxing only if locks make stacking impossible):
+  - **Dynamic Game-Environment Stacking (`computeImpliedGameTotals`)**: Sums projected team points per matchup (`~XX.X` implied game total surfaced in slate matchup chips) and scales `game_stack` correlation bonuses dynamically by `clamp(0.75, 1.45, 0.85 + max(0, total - 41) * 0.045)` so shootouts receive stronger bring-back boosts than low-total slates:
     - `qb_stack` (**QB + Pass Catcher**): Requires $\ge 1$ same-team `WR/TE` (`+2.5`, `+1.2` per additional catcher up to 2).
-    - `game_stack` (**Game Stack + Bring-Back**): Requires $\ge 1$ same-team `WR/TE` AND $\ge 1$ opposing `RB/WR/TE` (`+4.0`, `+1.0` double-stack, `+0.3` same-team RB).
+    - `game_stack` (**Game Stack + Bring-Back**): Requires $\ge 1$ same-team `WR/TE` AND $\ge 1$ opposing `RB/WR/TE`, scaled by implied game total (`+4.0 * envScale` base + bring-back + double-stack bonus).
 - **Showdown Branch-and-Bound (`optimizeShowdown`)**:
   - Evaluates top Captain candidates against value+projection pruned FLEX pools, forbids selecting the same `playerId` as both `CPT` and `FLEX`, applies optimistic upper-bound pruning, and supports **Balanced** vs **Onslaught (4-2 / 5-1)** (`+4.5` bonus when `>= 4` players share the CPT's NFL team).
 
@@ -377,7 +384,7 @@ Implemented in `src/lib/dkEngine.ts` and `src/components/views/DraftKingsView.ts
 
 Implemented in `server.ts` using `@google/genai` (`gemini-4-hydrogen`):
 
-- **`POST /api/ai/gm`**: Multi-turn AI Dynasty GM chat grounded with a live snapshot generated by `AiAdvisorTab.tsx` (league format, posture & archetype, ranks, weighted age, Monte Carlo playoff/title odds, Trade Block / Untouchable lists, positional rooms, draft picks, and top 11 rivals).
+- **`POST /api/ai/gm`**: Multi-turn AI Dynasty GM chat grounded with a live snapshot generated by `AiGmDrawer.tsx` (league format, active workspace context, inspected player details, active Trade Calculator deal, posture & archetype, ranks, weighted age, Monte Carlo playoff/title odds, Trade Block / Untouchable lists, positional rooms, draft picks, and top 11 rivals).
 - **`POST /api/ai/pitch`**: Generates a ready-to-paste 3–4 sentence Sleeper DM pitch tailored to the trade partner's record, weighted age, thinnest positional room, raw value gap, and stud-adjusted edge.
 
 ---

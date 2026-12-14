@@ -91,14 +91,14 @@ export function WaiverTab() {
   return (
     <div className="space-y-6">
       {/* Waiver Strategy Header & Positional Needs */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
           <div>
             <h2 className="text-lg font-bold text-white">Deep Waiver Wire Lab &amp; Move Planner</h2>
             <p className="text-xs text-slate-400 mt-0.5">{analysis.modeReason}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-[#090d16] border border-slate-800 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-white/10 rounded-lg">
               {(["auto", "win-now", "retool", "rebuild"] as const).map((m) => (
                 <button
                   key={m}
@@ -123,7 +123,7 @@ export function WaiverTab() {
             <select
               value={selectedWeek}
               onChange={(e) => setSelectedWeek(Number(e.target.value))}
-              className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
             >
               {Array.from({ length: 18 }, (_, i) => i + 1).map((w) => (
                 <option key={w} value={w}>
@@ -168,7 +168,7 @@ export function WaiverTab() {
       </section>
 
       {/* Recommended Concrete Moves + Free Roster Moves */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h3 className="font-bold text-white text-sm">Recommended Waiver Moves &amp; FAAB Bids</h3>
@@ -178,7 +178,7 @@ export function WaiverTab() {
           </div>
         </div>
 
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y divide-white/[0.06]">
           {analysis.freeSlotAlerts.map((alert, idx) => (
             <div key={`free-${idx}`} className="py-3.5 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -225,7 +225,7 @@ export function WaiverTab() {
 
       {/* Deep Free Agent Scouting Table & Drop Candidates */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="lg:col-span-2 bg-[#111827] border border-white/10 rounded-xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h3 className="font-bold text-white text-sm">Free Agent Scouting Board</h3>
@@ -240,13 +240,13 @@ export function WaiverTab() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search player or team..."
-                  className="bg-[#090d16] border border-slate-700 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white w-44"
+                  className="bg-[#0B0F17] border border-white/10 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white w-44"
                 />
               </div>
               <select
                 value={posFilter}
                 onChange={(e) => setPosFilter(e.target.value)}
-                className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="ALL">All Pos</option>
                 <option value="RB">RB</option>
@@ -257,7 +257,7 @@ export function WaiverTab() {
               <select
                 value={angleFilter}
                 onChange={(e) => setAngleFilter(e.target.value as WaiverAngle)}
-                className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="ALL">All Angles</option>
                 <option value="starter">Immediate Starters</option>
@@ -269,7 +269,7 @@ export function WaiverTab() {
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="score">Sort: Waiver Score</option>
                 <option value="snaps">Sort: Latest Snap %</option>
@@ -349,8 +349,8 @@ export function WaiverTab() {
                         </td>
                       </tr>
                       {isExp && (
-                        <tr className="bg-[#090d16]">
-                          <td colSpan={7} className="px-4 py-3 border-t border-slate-800/70">
+                        <tr className="bg-[#0B0F17]">
+                          <td colSpan={7} className="px-4 py-3 border-t border-white/10">
                             <div className="text-xs text-slate-200 mb-2 leading-relaxed">
                               <span className="font-semibold text-emerald-400">{c.tierLabel}: </span>
                               {c.whySummary}
@@ -424,12 +424,12 @@ export function WaiverTab() {
         </section>
 
         {/* Drop Candidates / Roster Cloggers Audit */}
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5 flex flex-col">
           <h3 className="font-bold text-white text-sm mb-1">Expendable Spots (Drop Candidates)</h3>
           <p className="text-xs text-slate-400 mb-3">
             Lowest-leverage active bench assets ranked by drop readiness.
           </p>
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-white/[0.06]">
             {analysis.dropCandidates.map((d, idx) => (
               <div key={d.asset.id} className="py-2.5 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-xs">

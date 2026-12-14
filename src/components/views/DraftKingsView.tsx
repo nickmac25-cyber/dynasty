@@ -17,16 +17,19 @@ import {
 } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import {
+  computeImpliedGameTotals,
   createEmptyLineupSlots,
   enrichDkPlayers,
+  exportEntriesToDkCsv,
   exportLineupsToDkCsv,
   fetchDkSlate,
   fetchDkSlates,
   optimizeDkLineup,
-  parseDraftKingsCsv,
+  parseDraftKingsCsvBundle,
   type DkOptimizeObjective,
   type DkStackStrategy,
 } from "../../lib/dkEngine";
+import { norm } from "../../lib/dynastyEngine";
 import {
   getDkPrefs,
   getDkSavedLineups,
@@ -40,6 +43,7 @@ import {
 } from "../../lib/staticFallback";
 import type {
   DkEnrichedPlayer,
+  DkEntryRow,
   DkLineupSlot,
   DkPosition,
   DkSavedLineup,
@@ -49,7 +53,7 @@ import type {
   WeeklyContextPayload,
 } from "../../types/dynasty";
 
-const PRICE_REFRESH_INTERVAL_MS = 120_000; // 2 minutes live price cadence
+const PRICE_REFRESH_INTERVAL_MS = 120_000;
 
 const POS_COLORS: Record<DkPosition, string> = {
   QB: "text-rose-400",
@@ -91,7 +95,6 @@ function formatClock(ts: number): string {
 export function DraftKingsView() {
   const { weeklyContext: ctxWeekly, showToast } = useDynasty();
 
-  // Standalone weekly projections + player DB so DraftKings works even with no Sleeper league synced
   const [standalonePmap, setStandalonePmap] = useState<Record<string, SlimPlayer> | null>(null);
   const [standaloneWeekly, setStandaloneWeekly] = useState<WeeklyContextPayload | null>(null);
   const effectiveWeekly = ctxWeekly || standaloneWeekly;
@@ -128,10 +131,12 @@ export function DraftKingsView() {
   const [stackStrategy, setStackStrategy] = useState<DkStackStrategy>("qb_stack");
   const [enforceMinCap, setEnforceMinCap] = useState<boolean>(true);
 
-  // Active lineup & saved lineups
+  // Active lineup, late-swap imported entries & saved lineups
   const [lineupSlots, setLineupSlots] = useState<DkLineupSlot[]>(() =>
     createEmptyLineupSlots("classic")
   );
+  const [dkEntries, setDkEntries] = useState<DkEntryRow[]>([]);
+  const [selectedEntryIdx, setSelectedEntryIdx] = useState<number>(0);
   const [lastStackSummary, setLastStackSummary] = useState<string>("");
   const [savedLineups, setSavedLineups] = useState<DkSavedLineup[]>(() => getDkSavedLineups());
 
@@ -158,7 +163,7 @@ export function DraftKingsView() {
           if (active && wkCtx) setStandaloneWeekly(wkCtx);
         }
       } catch {
-        // Non-blocking: DK FPPG still works cleanly without Sleeper context
+        // Non-blocking
       }
     })();
     return () => {
@@ -167,33 +172,29 @@ export function DraftKingsView() {
   }, [ctxWeekly]);
 
   // Load available DraftKings NFL slates on mount
-  const loadSlates = useCallback(
-    async (force = false) => {
-      setLoadingSlates(true);
-      setErrorMsg(null);
-      try {
-        const res = await fetchDkSlates(force);
-        setSlates(res.slates);
-        setSelectedDgId((prev) => {
-          if (prev && res.slates.some((s) => s.draftGroupId === prev && s.hasSalaries)) {
-            return prev;
-          }
-          return res.defaultDraftGroupId ?? res.slates[0]?.draftGroupId ?? null;
-        });
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to load DraftKings slates.");
-      } finally {
-        setLoadingSlates(false);
-      }
-    },
-    []
-  );
+  const loadSlates = useCallback(async (force = false) => {
+    setLoadingSlates(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchDkSlates(force);
+      setSlates(res.slates);
+      setSelectedDgId((prev) => {
+        if (prev && res.slates.some((s) => s.draftGroupId === prev && s.hasSalaries)) {
+          return prev;
+        }
+        return res.defaultDraftGroupId ?? res.slates[0]?.draftGroupId ?? null;
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load DraftKings slates.");
+    } finally {
+      setLoadingSlates(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadSlates(false);
   }, [loadSlates]);
 
-  // Load selected DraftKings slate draftables
   const loadSlatePrices = useCallback(
     async (dgId: number, force = false, silent = false) => {
       if (!silent) setLoadingSlate(true);
@@ -234,7 +235,6 @@ export function DraftKingsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDgId]);
 
-  // Live 2-minute auto-polling cadence while mounted on live DraftKings slates
   useEffect(() => {
     if (!selectedDgId || slateData?.source === "csv-import") return;
     const pollTimer = setInterval(() => {
@@ -251,18 +251,21 @@ export function DraftKingsView() {
     };
   }, [selectedDgId, slateData?.source, loadSlatePrices]);
 
-  // Enrich players with Sleeper projections + DvP + ceiling/floor + value/1k
   const enrichedPlayers = useMemo(() => {
     if (!slateData) return [];
     return enrichDkPlayers(slateData, standalonePmap, effectiveWeekly, customProjections);
   }, [slateData, standalonePmap, effectiveWeekly, customProjections]);
+
+  const impliedTotals = useMemo(
+    () => computeImpliedGameTotals(enrichedPlayers),
+    [enrichedPlayers]
+  );
 
   const playerByKey = useMemo(
     () => new Map(enrichedPlayers.map((p) => [p.key, p])),
     [enrichedPlayers]
   );
 
-  // Sync filled lineup slots cleanly whenever prices/projections update (never wiping user roster)
   const syncedSlots = useMemo(
     () =>
       lineupSlots.map((slot) => ({
@@ -287,6 +290,64 @@ export function DraftKingsView() {
 
   const lockedSet = useMemo(() => new Set(lockedKeys), [lockedKeys]);
   const excludedSet = useMemo(() => new Set(excludedKeys), [excludedKeys]);
+
+  // Helper to apply a DKEntries row into lineupSlots and auto-lock started/locked slots
+  const applyEntryToLineup = useCallback(
+    (entry: DkEntryRow, pool: DkEnrichedPlayer[]) => {
+      const byDkId = new Map<number, DkEnrichedPlayer[]>();
+      const byNormName = new Map<string, DkEnrichedPlayer[]>();
+      for (const p of pool) {
+        if (p.playerDkId) {
+          const arr = byDkId.get(p.playerDkId) || [];
+          arr.push(p);
+          byDkId.set(p.playerDkId, arr);
+        }
+        const nn = norm(p.displayName);
+        if (nn) {
+          const arr = byNormName.get(nn) || [];
+          arr.push(p);
+          byNormName.set(nn, arr);
+        }
+      }
+
+      const nextSlots = createEmptyLineupSlots(entry.mode);
+      const nextLocks: string[] = [];
+      const nowMs = Date.now();
+
+      entry.slots.forEach((es, idx) => {
+        if (!nextSlots[idx]) return;
+        const wantCpt = es.slotLabel === "CPT";
+        let match: DkEnrichedPlayer | undefined;
+
+        if (es.playerDkId) {
+          const cands = byDkId.get(es.playerDkId) || [];
+          match = cands.find((p) => (entry.mode === "showdown" ? p.isCaptain === wantCpt : true)) || cands[0];
+        }
+        if (!match && es.playerName) {
+          const cands = byNormName.get(norm(es.playerName)) || [];
+          match = cands.find((p) => (entry.mode === "showdown" ? p.isCaptain === wantCpt : true)) || cands[0];
+        }
+
+        if (match) {
+          nextSlots[idx].player = match;
+          const startMs = match.startTime ? Date.parse(match.startTime) : NaN;
+          const gameStarted = Number.isFinite(startMs) && startMs <= nowMs;
+          if (es.locked || gameStarted) {
+            nextLocks.push(match.key);
+          }
+        }
+      });
+
+      setLineupSlots(nextSlots);
+      setLockedKeys(Array.from(new Set(nextLocks)));
+      setLastStackSummary(
+        nextLocks.length > 0
+          ? `Late-Swap Entry #${entry.entryId} (${nextLocks.length} locked)`
+          : `Loaded Entry #${entry.entryId}`
+      );
+    },
+    []
+  );
 
   // Filtered & sorted player pool
   const filteredPlayers = useMemo(() => {
@@ -367,11 +428,9 @@ export function DraftKingsView() {
     [syncedSlots]
   );
 
-  // Add player into best matching open slot
   const addPlayerToLineup = (player: DkEnrichedPlayer) => {
     if (lineupKeys.has(player.key)) return;
 
-    // Showdown rule: never draft same NFL player as both CPT and FLEX
     if (mode === "showdown" && syncedSlots.some((s) => s.player?.playerId === player.playerId)) {
       showToast(`${player.shortName} is already in your Showdown lineup.`, "info");
       return;
@@ -385,7 +444,6 @@ export function DraftKingsView() {
         targetIdx = syncedSlots.findIndex((s, i) => i > 0 && !s.player);
       }
     } else {
-      // Classic: try exact primary position slot before FLEX
       targetIdx = syncedSlots.findIndex(
         (s) => !s.player && s.slotLabel !== "FLEX" && s.acceptedPositions.includes(player.position)
       );
@@ -466,7 +524,7 @@ export function DraftKingsView() {
     setLineupSlots(result.slots);
     setLastStackSummary(result.stackSummary);
     showToast(
-      `Built optimal $${result.salaryUsed.toLocaleString()} lineup (${result.projPts.toFixed(1)} proj pts).`,
+      `${lockedKeys.length > 0 ? "Late-swapped" : "Built"} optimal $${result.salaryUsed.toLocaleString()} lineup (${result.projPts.toFixed(1)} proj pts).`,
       "success"
     );
   };
@@ -541,8 +599,7 @@ export function DraftKingsView() {
     saveDkSavedLineups(next);
   };
 
-  const downloadCsv = (rows: DkSavedLineup[], filename: string) => {
-    const csv = exportLineupsToDkCsv(rows);
+  const triggerCsvDownload = (csv: string, filename: string) => {
     if (!csv) return;
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -555,11 +612,33 @@ export function DraftKingsView() {
     URL.revokeObjectURL(url);
   };
 
+  const downloadCsv = (rows: DkSavedLineup[], filename: string) => {
+    triggerCsvDownload(exportLineupsToDkCsv(rows), filename);
+  };
+
   const exportCurrentCsv = () => {
     if (syncedSlots.some((s) => !s.player)) {
       showToast("Fill all slots before exporting to DraftKings CSV.", "info");
       return;
     }
+
+    // If imported DKEntries rows exist, preserve Entry ID / Contest Name / Contest ID metadata!
+    if (dkEntries.length > 0 && dkEntries[selectedEntryIdx]) {
+      const target = dkEntries[selectedEntryIdx];
+      const csv = exportEntriesToDkCsv([
+        {
+          entryId: target.entryId,
+          contestName: target.contestName,
+          contestId: target.contestId,
+          entryFee: target.entryFee,
+          slots: syncedSlots,
+        },
+      ]);
+      triggerCsvDownload(csv, `DKEntries_LateSwap_${target.entryId}.csv`);
+      showToast(`Exported late-swap upload CSV for Entry #${target.entryId}.`, "success");
+      return;
+    }
+
     const temp: DkSavedLineup = {
       id: "current",
       name: "Current",
@@ -595,19 +674,39 @@ export function DraftKingsView() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = parseDraftKingsCsv(text, file.name);
-      lastSlateKeyRef.current = `${parsed.draftGroupId}|${parsed.mode}`;
-      setSlateData(parsed);
-      setLineupSlots(createEmptyLineupSlots(parsed.mode));
-      setLockedKeys([]);
-      setExcludedKeys([]);
-      setPosFilter("ALL");
-      setGameFilter("ALL");
-      setLastStackSummary("");
-      setStackStrategy(parsed.mode === "showdown" ? "none" : "qb_stack");
-      setLastPriceSyncAt(Date.now());
+      const bundle = parseDraftKingsCsvBundle(text, file.name);
+      let activePool = enrichedPlayers;
+
+      if (bundle.slate) {
+        lastSlateKeyRef.current = `${bundle.slate.draftGroupId}|${bundle.slate.mode}`;
+        setSlateData(bundle.slate);
+        setLineupSlots(createEmptyLineupSlots(bundle.slate.mode));
+        setLockedKeys([]);
+        setExcludedKeys([]);
+        setPosFilter("ALL");
+        setGameFilter("ALL");
+        setLastStackSummary("");
+        setStackStrategy(bundle.slate.mode === "showdown" ? "none" : "qb_stack");
+        setLastPriceSyncAt(Date.now());
+        activePool = enrichDkPlayers(bundle.slate, standalonePmap, effectiveWeekly, customProjections);
+      }
+
+      if (bundle.entries.length > 0) {
+        setDkEntries(bundle.entries);
+        setSelectedEntryIdx(0);
+        applyEntryToLineup(bundle.entries[0], activePool);
+        showToast(
+          `Imported ${bundle.entries.length} contest entr${bundle.entries.length === 1 ? "y" : "ies"}${
+            bundle.slate ? ` & ${bundle.slate.players.length} salaries` : ""
+          } for late swap.`,
+          "success"
+        );
+      } else if (bundle.slate) {
+        setDkEntries([]);
+        showToast(`Imported ${bundle.slate.players.length} players from ${file.name}.`, "success");
+      }
+
       setErrorMsg(null);
-      showToast(`Imported ${parsed.players.length} players from ${file.name}.`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to parse CSV.", "error");
     } finally {
@@ -640,19 +739,19 @@ export function DraftKingsView() {
   return (
     <div className="space-y-4">
       {/* Header & Live Slate Picker */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-4 lg:p-5 space-y-4">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-4 lg:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <h1 className="text-lg lg:text-xl font-bold text-white tracking-tight">
                 Weekly DraftKings DFS Optimizer
               </h1>
-              <span className="text-xs font-medium text-emerald-400">
+              <span className="text-xs font-medium text-emerald-400 tabular-nums">
                 · {mode === "showdown" ? "Showdown CPT (1.5x)" : "Classic 9-Man"} · $50,000 Cap
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Live DraftKings NFL salaries &amp; OPRK blended with weekly projections, snap share, and dome weather. Auto-refreshes every 2 minutes.
+              Live DraftKings NFL salaries &amp; OPRK blended with weekly projections, dynamic game-total stacking, and post-lock DKEntries.csv late swap.
             </p>
           </div>
 
@@ -667,10 +766,10 @@ export function DraftKingsView() {
             <button
               type="button"
               onClick={() => csvInputRef.current?.click()}
-              className="min-h-[40px] px-3 rounded-lg border border-slate-700 bg-[#090d16] hover:border-slate-600 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3 rounded-lg border border-white/10 bg-[#0B0F17] hover:border-slate-600 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Import DK CSV</span>
+              <span>Import DK / Entries CSV</span>
             </button>
 
             <button
@@ -680,7 +779,7 @@ export function DraftKingsView() {
                 else void loadSlates(true);
               }}
               disabled={loadingSlates || loadingSlate}
-              className="min-h-[40px] px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingSlates || loadingSlate ? "animate-spin" : ""}`} />
               <span>Refresh Prices</span>
@@ -689,7 +788,7 @@ export function DraftKingsView() {
         </div>
 
         {/* Slate selector & live telemetry strip */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center pt-2 border-t border-white/10">
           <div className="lg:col-span-6">
             <label htmlFor="dk-slate-select" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
               Active NFL DraftKings Slate
@@ -699,7 +798,7 @@ export function DraftKingsView() {
               value={selectedDgId ?? ""}
               onChange={(e) => setSelectedDgId(Number(e.target.value))}
               disabled={loadingSlates || !slates.length}
-              className="w-full min-h-[40px] bg-[#090d16] border border-slate-700 rounded-lg px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+              className="w-full min-h-[40px] bg-[#0B0F17] border border-white/10 rounded-lg px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
             >
               {!slates.length && <option value="">Loading DraftKings NFL slates...</option>}
               {slates.map((s) => (
@@ -744,36 +843,49 @@ export function DraftKingsView() {
           </div>
         )}
 
-        {/* Matchup Environment Strip (click game to filter) */}
+        {/* Matchup Environment Strip with Dynamic Implied Game Totals */}
         {slateData && slateData.competitions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
             <button
               type="button"
               onClick={() => setGameFilter("ALL")}
               className={`min-h-[34px] px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 gameFilter === "ALL"
                   ? "bg-[#151e2e] border-emerald-500/50 text-emerald-400"
-                  : "bg-[#090d16] border-slate-800 text-slate-400 hover:text-white"
+                  : "bg-[#0B0F17] border-white/10 text-slate-400 hover:text-white"
               }`}
             >
               All Games ({slateData.competitions.length})
             </button>
             {slateData.competitions.map((comp) => {
               const active = gameFilter === comp.competitionId;
+              const implied = impliedTotals.get(comp.competitionId);
               return (
                 <button
                   key={comp.competitionId}
                   type="button"
                   onClick={() => setGameFilter(active ? "ALL" : comp.competitionId)}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs border transition-colors cursor-pointer text-left ${
+                  className={`min-h-[34px] px-3 rounded-lg text-xs border transition-colors cursor-pointer text-left tabular-nums ${
                     active
                       ? "bg-[#151e2e] border-emerald-500/50 text-white"
-                      : "bg-[#090d16] border-slate-800 text-slate-300 hover:border-slate-700"
+                      : "bg-[#0B0F17] border-white/10 text-slate-300 hover:border-slate-600"
                   }`}
                 >
                   <span className="font-semibold">{comp.name}</span>
-                  <span className="text-slate-500 mx-1.5">·</span>
-                  <span className="text-slate-400">{formatTimeShort(comp.startTime)}</span>
+                  {implied ? (
+                    <>
+                      <span className="text-slate-600 mx-1.5">·</span>
+                      <span className={implied >= 47 ? "text-emerald-400 font-semibold" : "text-slate-400"}>
+                        ~{implied.toFixed(1)}
+                      </span>
+                    </>
+                  ) : null}
+                  {comp.startTime && (
+                    <>
+                      <span className="text-slate-600 mx-1.5">·</span>
+                      <span className="text-slate-400">{formatTimeShort(comp.startTime)}</span>
+                    </>
+                  )}
                   {comp.isDome && (
                     <>
                       <span className="text-slate-600 mx-1.5">·</span>
@@ -790,8 +902,8 @@ export function DraftKingsView() {
       {/* Main 2-Column Workbench */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT: Player Pool & Value Scanner */}
-        <section className="lg:col-span-7 bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
-          <div className="p-3.5 lg:p-4 border-b border-slate-800 space-y-3">
+        <section className="lg:col-span-7 bg-[#111827] border border-white/10 rounded-xl overflow-hidden">
+          <div className="p-3.5 lg:p-4 border-b border-white/10 space-y-3">
             {/* Position Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1">
@@ -806,7 +918,7 @@ export function DraftKingsView() {
                     className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       posFilter === pos && !showExcludedOnly
                         ? "bg-emerald-500 text-slate-950"
-                        : "bg-[#090d16] text-slate-400 hover:text-white border border-slate-800"
+                        : "bg-[#0B0F17] text-slate-400 hover:text-white border border-white/10"
                     }`}
                   >
                     {pos}
@@ -821,7 +933,7 @@ export function DraftKingsView() {
                   className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium border cursor-pointer ${
                     showExcludedOnly
                       ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                      : "bg-[#090d16] border-slate-800 text-slate-400 hover:text-white"
+                      : "bg-[#0B0F17] border-white/10 text-slate-400 hover:text-white"
                   }`}
                 >
                   Excluded ({excludedKeys.length})
@@ -838,7 +950,7 @@ export function DraftKingsView() {
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search player, team, or matchup..."
                   aria-label="Search DraftKings players"
-                  className="w-full min-h-[38px] bg-[#090d16] border border-slate-700 rounded-lg pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[38px] bg-[#0B0F17] border border-white/10 rounded-lg pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -846,7 +958,7 @@ export function DraftKingsView() {
                 value={maxSalary}
                 onChange={(e) => setMaxSalary(Number(e.target.value))}
                 aria-label="Max salary filter"
-                className="min-h-[38px] bg-[#090d16] border border-slate-700 rounded-lg px-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
+                className="min-h-[38px] bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
               >
                 <option value={18000}>All Salaries</option>
                 <option value={8000}>Max $8,000</option>
@@ -881,7 +993,7 @@ export function DraftKingsView() {
               </div>
             ) : (
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 z-10 bg-[#0d1320] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                <thead className="sticky top-0 z-10 bg-[#0d1320] border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
                   <tr>
                     <th className="py-2.5 pl-3.5 pr-2 font-semibold">Player</th>
                     <th className="py-2.5 px-2 font-semibold">Matchup</th>
@@ -918,7 +1030,7 @@ export function DraftKingsView() {
                     <th className="py-2.5 pl-2 pr-3.5 text-right font-semibold">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody className="divide-y divide-white/[0.06]">
                   {filteredPlayers.slice(0, 160).map((p) => {
                     const inLineup = lineupKeys.has(p.key);
                     const isLocked = lockedSet.has(p.key);
@@ -933,7 +1045,7 @@ export function DraftKingsView() {
                             ? "bg-emerald-950/20"
                             : isLocked
                             ? "bg-sky-950/20"
-                            : "hover:bg-slate-900/50"
+                            : "hover:bg-white/[0.03]"
                         }`}
                       >
                         <td className="py-2.5 pl-3.5 pr-2">
@@ -990,7 +1102,7 @@ export function DraftKingsView() {
                                 if (e.key === "Enter") commitCustomProjection(p);
                                 if (e.key === "Escape") setEditingProjKey(null);
                               }}
-                              className="w-14 bg-[#090d16] border border-emerald-500 rounded px-1 py-0.5 text-right text-xs text-white"
+                              className="w-14 bg-[#0B0F17] border border-emerald-500 rounded px-1 py-0.5 text-right text-xs text-white"
                             />
                           ) : (
                             <div className="inline-flex items-center gap-1">
@@ -1047,7 +1159,7 @@ export function DraftKingsView() {
                               className={`min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded border transition-colors cursor-pointer ${
                                 inLineup
                                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400 cursor-default"
-                                  : "border-slate-700 bg-[#090d16] text-slate-200 hover:border-emerald-500 hover:text-emerald-400"
+                                  : "border-white/10 bg-[#0B0F17] text-slate-200 hover:border-emerald-500 hover:text-emerald-400"
                               }`}
                             >
                               {inLineup ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
@@ -1060,7 +1172,7 @@ export function DraftKingsView() {
                               className={`min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded border transition-colors cursor-pointer ${
                                 isLocked
                                   ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
-                                  : "border-slate-800 bg-[#090d16] text-slate-500 hover:text-slate-200"
+                                  : "border-white/10 bg-[#0B0F17] text-slate-500 hover:text-slate-200"
                               }`}
                             >
                               {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
@@ -1073,7 +1185,7 @@ export function DraftKingsView() {
                               className={`min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded border transition-colors cursor-pointer ${
                                 isExcluded
                                   ? "border-rose-500/50 bg-rose-500/15 text-rose-400"
-                                  : "border-slate-800 bg-[#090d16] text-slate-500 hover:text-rose-400"
+                                  : "border-white/10 bg-[#0B0F17] text-slate-500 hover:text-rose-400"
                               }`}
                             >
                               <Ban className="w-3 h-3" />
@@ -1089,14 +1201,13 @@ export function DraftKingsView() {
           </div>
         </section>
 
-        {/* RIGHT: Lineup Builder, Optimizer & Saved Lineups */}
+        {/* RIGHT: Lineup Builder, Late-Swap Entries, Optimizer & Saved Lineups */}
         <section className="lg:col-span-5 space-y-4">
-          {/* Optimizer Controls Card */}
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 space-y-3.5">
+          <div className="bg-[#111827] border border-white/10 rounded-xl p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-white">Lineup Optimizer &amp; Sheet</h2>
-                <div className="text-[11px] text-slate-400 mt-0.5">
+                <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
                   Locks: <span className="text-sky-400 font-semibold">{lockedKeys.length}</span>
                   {" · "}
                   Excludes: <span className="text-rose-400 font-semibold">{excludedKeys.length}</span>
@@ -1110,9 +1221,45 @@ export function DraftKingsView() {
                 className="min-h-[40px] px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5" />
-                <span>Build Optimal</span>
+                <span>{lockedKeys.length > 0 ? "Optimize Late Swap" : "Build Optimal"}</span>
               </button>
             </div>
+
+            {/* Imported DKEntries Late-Swap Selector */}
+            {dkEntries.length > 0 && (
+              <div className="bg-[#0B0F17] border border-sky-500/30 rounded-lg p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-sky-400">
+                    Imported DKEntries.csv ({dkEntries.length} entr{dkEntries.length === 1 ? "y" : "ies"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDkEntries([])}
+                    className="text-slate-500 hover:text-white cursor-pointer"
+                  >
+                    Clear Entries
+                  </button>
+                </div>
+                <select
+                  value={selectedEntryIdx}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    setSelectedEntryIdx(idx);
+                    if (dkEntries[idx]) {
+                      applyEntryToLineup(dkEntries[idx], enrichedPlayers);
+                    }
+                  }}
+                  aria-label="Select imported DraftKings contest entry"
+                  className="w-full bg-[#111827] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-white"
+                >
+                  {dkEntries.map((ent, idx) => (
+                    <option key={`${ent.entryId}-${idx}`} value={idx}>
+                      #{ent.entryId} · {ent.contestName} ({ent.entryFee})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -1123,7 +1270,7 @@ export function DraftKingsView() {
                   id="dk-obj"
                   value={objective}
                   onChange={(e) => setObjective(e.target.value as DkOptimizeObjective)}
-                  className="w-full min-h-[38px] bg-[#090d16] border border-slate-700 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[38px] bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
                   <option value="projection">Cash / Median Proj</option>
                   <option value="ceiling">GPP Ceiling Upside</option>
@@ -1138,7 +1285,7 @@ export function DraftKingsView() {
                   id="dk-stack"
                   value={stackStrategy}
                   onChange={(e) => setStackStrategy(e.target.value as DkStackStrategy)}
-                  className="w-full min-h-[38px] bg-[#090d16] border border-slate-700 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[38px] bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
                   {mode === "classic" ? (
                     <>
@@ -1167,7 +1314,7 @@ export function DraftKingsView() {
             </label>
 
             {/* Salary & Projection Summary Strip */}
-            <div className="grid grid-cols-4 gap-2 pt-2.5 border-t border-slate-800 text-xs">
+            <div className="grid grid-cols-4 gap-2 pt-2.5 border-t border-white/10 text-xs">
               <div>
                 <div className="text-[11px] text-slate-500">Remaining</div>
                 <div
@@ -1199,13 +1346,13 @@ export function DraftKingsView() {
             </div>
 
             {lastStackSummary && (
-              <div className="text-[11px] text-slate-300 bg-[#090d16] border border-slate-800 rounded-lg px-2.5 py-1.5">
+              <div className="text-[11px] text-slate-300 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5">
                 <span className="text-slate-500">Stack:</span> {lastStackSummary}
               </div>
             )}
 
             {/* Roster Slots Sheet */}
-            <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-[#090d16]">
+            <div className="divide-y divide-white/[0.06] border border-white/10 rounded-lg overflow-hidden bg-[#0B0F17]">
               {syncedSlots.map((slot) => {
                 const p = slot.player;
                 const isLocked = p ? lockedSet.has(p.key) : false;
@@ -1227,11 +1374,14 @@ export function DraftKingsView() {
                         <div className="min-w-0">
                           <div className="font-semibold text-white truncate">
                             {p.displayName}
+                            {isLocked && (
+                              <span className="ml-1.5 text-[10px] font-mono text-sky-400">LOCKED</span>
+                            )}
                             {p.status && p.status !== "None" && (
                               <span className="ml-1.5 text-[10px] text-amber-400">{p.status}</span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
+                          <div className="text-[11px] text-slate-500 truncate tabular-nums">
                             {p.teamAbbreviation} {p.isHome ? "vs" : "@"} {p.opponentAbbreviation}
                             {" · "}
                             {p.valuePer1k.toFixed(2)}x
@@ -1280,14 +1430,14 @@ export function DraftKingsView() {
               <button
                 type="button"
                 onClick={handleClearLineup}
-                className="min-h-[38px] rounded-lg border border-slate-700 bg-[#090d16] hover:border-slate-600 text-xs font-medium text-slate-300 cursor-pointer"
+                className="min-h-[38px] rounded-lg border border-white/10 bg-[#0B0F17] hover:border-slate-600 text-xs font-medium text-slate-300 cursor-pointer"
               >
                 Clear Sheet
               </button>
               <button
                 type="button"
                 onClick={handleSaveLineup}
-                className="min-h-[38px] rounded-lg border border-slate-700 bg-[#151e2e] hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[38px] rounded-lg border border-white/10 bg-[#151e2e] hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save</span>
@@ -1298,13 +1448,13 @@ export function DraftKingsView() {
                 className="min-h-[38px] rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-semibold text-emerald-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>DK CSV</span>
+                <span>{dkEntries.length > 0 ? "Export Swap" : "DK CSV"}</span>
               </button>
             </div>
           </div>
 
           {/* Saved Lineups Card */}
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="bg-[#111827] border border-white/10 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-white">
                 Saved Lineups ({savedLineups.length})
@@ -1338,7 +1488,7 @@ export function DraftKingsView() {
                 {savedLineups.map((lu) => (
                   <div
                     key={lu.id}
-                    className="bg-[#090d16] border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3 text-xs"
+                    className="bg-[#0B0F17] border border-white/10 rounded-lg p-3 flex items-center justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="font-semibold text-white truncate">
@@ -1357,7 +1507,7 @@ export function DraftKingsView() {
                       <button
                         type="button"
                         onClick={() => loadSavedLineup(lu)}
-                        className="min-h-[32px] px-2.5 rounded border border-slate-700 hover:border-emerald-500 text-slate-200 font-medium cursor-pointer"
+                        className="min-h-[32px] px-2.5 rounded border border-white/10 hover:border-emerald-500 text-slate-200 font-medium cursor-pointer"
                       >
                         Load
                       </button>
@@ -1365,7 +1515,7 @@ export function DraftKingsView() {
                         type="button"
                         onClick={() => deleteSavedLineup(lu.id)}
                         aria-label="Delete saved lineup"
-                        className="min-h-[32px] px-2 rounded border border-slate-800 hover:border-rose-500 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        className="min-h-[32px] px-2 rounded border border-white/10 hover:border-rose-500 text-slate-500 hover:text-rose-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

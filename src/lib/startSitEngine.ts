@@ -42,6 +42,8 @@ export interface EvaluatedPlayer {
   whySummary: string;
   recentGames: Array<PlayerRecentWeek & { leaguePts: number }>;
   currentlyStarted: boolean;
+  xfpAvg: number | null;
+  xfpDelta: number | null;
 }
 
 export interface StartSitSwap {
@@ -355,7 +357,7 @@ export function evaluateSinglePlayer(
 
   const talentAnchor = talentPriorPts(asset, pos, league);
 
-  // DvP Matchup Adjustment (from real opponent fantasy points allowed over last 4 wks)
+  // DvP Matchup Adjustment (smooth continuous curve from real opponent fantasy points allowed over last 4 wks)
   const dvp = opponent && weekly?.dvp?.[opponent]?.[pos] ? weekly.dvp[opponent][pos] : null;
   let matchupLabel: EvaluatedPlayer["matchupLabel"] = "Neutral";
   let matchupAdj = 0;
@@ -363,18 +365,15 @@ export function evaluateSinglePlayer(
   if (!opponent || isByeOrFa) {
     matchupLabel = "Bye / N/A";
   } else if (dvp && dvp.games >= 1) {
+    matchupAdj = Math.max(-2.0, Math.min(2.0, Math.round((16.5 - dvp.rank) * 0.13 * 100) / 100));
     if (dvp.rank <= 6) {
       matchupLabel = "Smash";
-      matchupAdj = 2.0;
     } else if (dvp.rank <= 12) {
       matchupLabel = "Favorable";
-      matchupAdj = 1.05;
     } else if (dvp.rank >= 27) {
       matchupLabel = "Tough";
-      matchupAdj = -1.75;
-    } else if (dvp.rank >= 21) {
+    } else {
       matchupLabel = "Neutral";
-      matchupAdj = -0.75;
     }
   }
 
@@ -485,6 +484,11 @@ export function evaluateSinglePlayer(
   }
 
   const expertVsSleeper = Math.round((expertProjRounded - sleeperProj) * 10) / 10;
+  const xfpAvg = activeGames.length > 0 && wSum > 0 ? Math.round(weightedExpectedUsage * 10) / 10 : null;
+  const xfpDelta =
+    activeGames.length > 0 && wSum > 0
+      ? Math.round((weightedExpectedUsage - weightedActual) * 10) / 10
+      : null;
 
   const reasons: string[] = [];
   if (isByeOrFa) {
@@ -569,6 +573,8 @@ export function evaluateSinglePlayer(
     whySummary: reasons.join(" · "),
     recentGames,
     currentlyStarted,
+    xfpAvg,
+    xfpDelta,
   };
 }
 

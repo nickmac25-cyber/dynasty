@@ -4,6 +4,7 @@ import { useDynasty } from "../../context/DynastyContext";
 import { ageFlag, projV } from "../../lib/dynastyEngine";
 import { analyzeWaivers } from "../../lib/waiverEngine";
 import type { NewsPulseItem } from "../../types/dynasty";
+import { ConsensusRangeBar } from "../ConsensusRangeBar";
 
 const POS_TEXT: Record<string, string> = {
   QB: "text-rose-400",
@@ -22,12 +23,15 @@ export function RosterHubTab() {
     market,
     news,
     weeklyContext,
+    weekProgress,
     playoffOdds,
     postureOverride,
     refreshNews,
     annotations,
     toggleAnnotation,
     setCommandTab,
+    setInspectedPlayer,
+    setCommandPaletteOpen,
   } = useDynasty();
 
   const [posFilter, setPosFilter] = useState<string>("ALL");
@@ -42,14 +46,23 @@ export function RosterHubTab() {
     const list = me.assets.filter((a) => posFilter === "ALL" || a.pos === posFilter);
     return [...list].sort((a, b) => {
       if (sortBy === "trend") return b.trend - a.trend;
-      if (sortBy === "proj") return (b.pick ? b.v : projV(b, 3)) - (a.pick ? a.v : projV(a, 3));
+      if (sortBy === "proj") {
+        return (b.pick ? b.v : projV(b, 3, weekProgress)) - (a.pick ? a.v : projV(a, 3, weekProgress));
+      }
       if (sortBy === "age") return (a.age || 99) - (b.age || 99);
       return b.v - a.v;
     });
-  }, [me, posFilter, sortBy]);
+  }, [me, posFilter, sortBy, weekProgress]);
 
   const taxiAudit = useMemo(() => {
-    if (!me || !activeLeague) return { slots: 0, taxiCount: 0, items: [] as Array<{ tone: string; text: string; val?: number }>, poach: [] as Array<{ team: string; name: string; pos: string; v: number }> };
+    if (!me || !activeLeague) {
+      return {
+        slots: 0,
+        taxiCount: 0,
+        items: [] as Array<{ tone: string; text: string; val?: number }>,
+        poach: [] as Array<{ team: string; name: string; pos: string; v: number }>,
+      };
+    }
     const taxiSlots = activeLeague.settings?.taxi_slots || 0;
     const maxYears = activeLeague.settings?.taxi_years ?? 2;
     const taxiPlayers = me.playersOnly.filter((p) => p.onTaxi);
@@ -147,20 +160,20 @@ export function RosterHubTab() {
 
   return (
     <div className="space-y-6">
-      {/* Full Roster Table with 6-Source Breakdown & Trade Block Toggles */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      {/* Full Roster Table with 6-Source Consensus Bars & Trade Block Toggles */}
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-lg font-bold text-white">Roster Valuation, Trade Block &amp; Age Cliffs</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              6-source blended value · 30d trend · 3-yr projection · Tag players On Block or Untouchable for Trade Finder.
+              6-source consensus range bars · 30d trend · continuous 3-yr curve · click any player for full source breakdown.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={posFilter}
               onChange={(e) => setPosFilter(e.target.value)}
-              className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
             >
               <option value="ALL">All Positions</option>
               <option value="QB">QB</option>
@@ -172,7 +185,7 @@ export function RosterHubTab() {
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as "v" | "trend" | "proj" | "age")}
-              className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
             >
               <option value="v">Sort: Blended Value</option>
               <option value="trend">Sort: 30d Trend</option>
@@ -185,28 +198,39 @@ export function RosterHubTab() {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
-              <tr className="border-b border-slate-800 text-xs text-slate-400">
+              <tr className="border-b border-white/10 text-xs text-slate-400">
                 <th className="py-2.5 px-3 font-medium">Asset</th>
                 <th className="py-2.5 px-2 font-medium">Pos</th>
                 <th className="py-2.5 px-2 font-medium text-right">Age</th>
                 <th className="py-2.5 px-2 font-medium text-right">Blended</th>
-                <th className="py-2.5 px-2 font-medium text-right hidden md:table-cell">FC / DP / ECR</th>
+                <th className="py-2.5 px-2 font-medium text-center hidden md:table-cell">6-Source Range</th>
                 <th className="py-2.5 px-2 font-medium text-right">30d</th>
                 <th className="py-2.5 px-2 font-medium text-right">3-Yr</th>
                 <th className="py-2.5 px-3 font-medium">Signal</th>
                 <th className="py-2.5 px-3 font-medium text-right">Trade Tag</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-white/[0.06]">
               {sortedAssets.map((a) => {
                 const [flag, lbl] = ageFlag(a);
-                const p3 = a.pick ? a.v : projV(a, 3);
+                const p3 = a.pick ? a.v : projV(a, 3, weekProgress);
                 const isBlock = blockSet.has(a.id);
                 const isUntouch = untouchSet.has(a.id);
                 return (
-                  <tr key={a.id} className="hover:bg-slate-800/30">
+                  <tr key={a.id} className="hover:bg-white/[0.03]">
                     <td className="py-2.5 px-3 font-medium text-white">
-                      <span>{a.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!a.pick) {
+                            setInspectedPlayer({ sid: a.id, name: a.name });
+                            setCommandPaletteOpen(true);
+                          }
+                        }}
+                        className={`text-left ${!a.pick ? "hover:text-emerald-300 cursor-pointer" : ""}`}
+                      >
+                        {a.name}
+                      </button>
                       {(a.onTaxi || a.onIR || a.injury) && (
                         <span className="text-xs text-amber-400 ml-2 font-normal">
                           {[a.onTaxi ? "Taxi" : "", a.onIR ? "IR" : "", a.injury || ""]
@@ -216,24 +240,28 @@ export function RosterHubTab() {
                       )}
                     </td>
                     <td className={`py-2.5 px-2 font-mono text-xs font-bold ${POS_TEXT[a.pos]}`}>{a.pos}</td>
-                    <td className="py-2.5 px-2 text-right font-mono text-slate-400">
-                      {a.age ? Math.floor(a.age) : "—"}
+                    <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                      {a.age ? a.age.toFixed(1) : "—"}
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono font-bold text-white">
+                    <td className="py-2.5 px-2 text-right font-mono font-bold text-white tabular-nums">
                       {a.v.toLocaleString()}
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs text-slate-500 hidden md:table-cell">
-                      {a.pick ? "Pick Curve" : `${a.fc || "—"} / ${a.dp || "—"} / ${a.ecr || "—"}`}
+                    <td className="py-2.5 px-2 text-center hidden md:table-cell">
+                      {a.pick ? (
+                        <span className="text-[11px] font-mono text-slate-500">Pick Curve</span>
+                      ) : (
+                        <ConsensusRangeBar values={a} blended={a.v} compact />
+                      )}
                     </td>
                     <td
-                      className={`py-2.5 px-2 text-right font-mono text-xs ${
+                      className={`py-2.5 px-2 text-right font-mono text-xs tabular-nums ${
                         a.trend > 0 ? "text-emerald-400" : a.trend < 0 ? "text-rose-400" : "text-slate-500"
                       }`}
                     >
                       {a.trend > 0 ? "+" : ""}
                       {a.trend}
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs text-sky-400">
+                    <td className="py-2.5 px-2 text-right font-mono text-xs text-sky-400 tabular-nums">
                       {p3.toLocaleString()}
                     </td>
                     <td
@@ -257,7 +285,7 @@ export function RosterHubTab() {
                           className={`px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                             isBlock
                               ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                              : "text-slate-400 hover:text-white border border-slate-800"
+                              : "text-slate-400 hover:text-white border border-white/10"
                           }`}
                         >
                           Block
@@ -268,7 +296,7 @@ export function RosterHubTab() {
                           className={`px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors ${
                             isUntouch
                               ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                              : "text-slate-400 hover:text-white border border-slate-800"
+                              : "text-slate-400 hover:text-white border border-white/10"
                           }`}
                         >
                           Hold
@@ -285,16 +313,16 @@ export function RosterHubTab() {
 
       {/* Taxi Audit & Rival Poach */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className="font-bold text-white text-sm">Your Taxi Squad Audit</h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 tabular-nums">
                 {taxiAudit.taxiCount} / {taxiAudit.slots} Taxi Slots used
               </p>
             </div>
           </div>
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-white/[0.06]">
             {taxiAudit.items.length === 0 ? (
               <div className="text-xs text-slate-500 py-4">No taxi squad adjustments detected.</div>
             ) : (
@@ -312,7 +340,9 @@ export function RosterHubTab() {
                     {item.text}
                   </span>
                   {item.val !== undefined && (
-                    <span className="font-mono text-slate-400 shrink-0">{item.val.toLocaleString()}</span>
+                    <span className="font-mono text-slate-400 tabular-nums shrink-0">
+                      {item.val.toLocaleString()}
+                    </span>
                   )}
                 </div>
               ))
@@ -320,10 +350,10 @@ export function RosterHubTab() {
           </div>
         </section>
 
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
           <h3 className="font-bold text-white text-sm">League-Wide Taxi Poach Targets</h3>
           <p className="text-xs text-slate-400 mb-3">Highest-value prospects parked on rival taxi squads.</p>
-          <div className="divide-y divide-slate-800/80 max-h-72 overflow-y-auto pr-1">
+          <div className="divide-y divide-white/[0.06] max-h-72 overflow-y-auto pr-1">
             {taxiAudit.poach.length === 0 ? (
               <div className="text-xs text-slate-500 py-4">No high-value rival taxi assets found.</div>
             ) : (
@@ -334,7 +364,9 @@ export function RosterHubTab() {
                     <span className="font-semibold text-white">{x.name}</span>
                     <span className="text-slate-500 ml-2">· {x.team}</span>
                   </div>
-                  <span className="font-mono font-bold text-emerald-400">{x.v.toLocaleString()}</span>
+                  <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                    {x.v.toLocaleString()}
+                  </span>
                 </div>
               ))
             )}
@@ -344,7 +376,7 @@ export function RosterHubTab() {
 
       {/* Waiver Stashes & Live NFL News Pulse */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="lg:col-span-2 bg-[#111827] border border-white/10 rounded-xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h3 className="font-bold text-white text-sm">Waiver Wire &amp; Deep Stash Radar</h3>
@@ -354,18 +386,18 @@ export function RosterHubTab() {
               <select
                 value={stashAngle}
                 onChange={(e) => setStashAngle(e.target.value)}
-                className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="ALL">All Angles</option>
                 <option value="opp">Path / Opportunity</option>
-                <option value="youth">Young Upside (≤23)</option>
+                <option value="youth">Young Upside (&le;23)</option>
                 <option value="injury">IR / Injury</option>
                 <option value="handcuff">My RB Handcuffs</option>
               </select>
               <select
                 value={stashPos}
                 onChange={(e) => setStashPos(e.target.value)}
-                className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="ALL">All Positions</option>
                 <option value="RB">RBs</option>
@@ -387,7 +419,7 @@ export function RosterHubTab() {
             {waiverStashes.map((s) => (
               <div
                 key={s.sid}
-                className="bg-[#0f172a] border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3"
+                className="bg-[#0B0F17] border border-white/10 rounded-lg p-3 flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-white truncate">
@@ -402,7 +434,7 @@ export function RosterHubTab() {
                     {s.tags.join(" · ") || s.tierLabel}
                   </div>
                 </div>
-                <div className="text-right font-mono shrink-0">
+                <div className="text-right font-mono tabular-nums shrink-0">
                   <div className="text-xs font-bold text-white">{s.dynastyVal.toLocaleString()}</div>
                   <div className="text-xs text-sky-400">{s.yr3Val.toLocaleString()} 3y</div>
                 </div>
@@ -415,7 +447,7 @@ export function RosterHubTab() {
         </section>
 
         {/* Live NFL Player News & Trending Pulse */}
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className="font-bold text-white text-sm">Live Sleeper News &amp; Trending</h3>
@@ -438,7 +470,7 @@ export function RosterHubTab() {
               {myRosterNews.injuryHits.length > 0 && (
                 <div>
                   <div className="font-semibold text-rose-400 mb-1.5">Your Roster Injury Watch</div>
-                  <div className="divide-y divide-slate-800/80">
+                  <div className="divide-y divide-white/[0.06]">
                     {myRosterNews.injuryHits.map((h) => (
                       <div key={h.id} className="py-1.5 flex justify-between gap-2">
                         <span className="text-white font-medium truncate">{h.name}</span>
@@ -452,11 +484,11 @@ export function RosterHubTab() {
               {myRosterNews.trendingHits.length > 0 && (
                 <div>
                   <div className="font-semibold text-sky-400 mb-1.5">Your Trending Players (24h)</div>
-                  <div className="divide-y divide-slate-800/80">
+                  <div className="divide-y divide-white/[0.06]">
                     {myRosterNews.trendingHits.map((n) => (
                       <div key={n.id} className="py-1.5 flex justify-between gap-2">
                         <span className="text-white font-medium truncate">{n.name}</span>
-                        <span className="text-sky-400 font-mono shrink-0">
+                        <span className="text-sky-400 font-mono tabular-nums shrink-0">
                           {n.count
                             ? `${n.count.toLocaleString()} moves`
                             : n.injury || (n.depthOrder ? `Depth #${n.depthOrder}` : "Trending")}
@@ -469,7 +501,7 @@ export function RosterHubTab() {
 
               <div>
                 <div className="font-semibold text-emerald-400 mb-1.5">24h Sleeper Trending Adds</div>
-                <div className="divide-y divide-slate-800/80">
+                <div className="divide-y divide-white/[0.06]">
                   {news.adds.slice(0, 8).map((item) => (
                     <div key={item.id} className="py-1.5 flex items-center justify-between gap-2">
                       <span className="text-slate-200 truncate">
@@ -478,7 +510,7 @@ export function RosterHubTab() {
                         </span>
                         {item.name} <span className="text-slate-500">· {item.team}</span>
                       </span>
-                      <span className="font-mono text-emerald-400 shrink-0">
+                      <span className="font-mono text-emerald-400 tabular-nums shrink-0">
                         +{(item.count || 0).toLocaleString()}
                       </span>
                     </div>
@@ -488,7 +520,7 @@ export function RosterHubTab() {
 
               <div>
                 <div className="font-semibold text-amber-400 mb-1.5">Recent Depth / Injury Updates</div>
-                <div className="divide-y divide-slate-800/80">
+                <div className="divide-y divide-white/[0.06]">
                   {news.recentUpdates.slice(0, 6).map((item) => (
                     <div key={item.id} className="py-1.5 flex items-center justify-between gap-2">
                       <span className="text-slate-200 truncate">

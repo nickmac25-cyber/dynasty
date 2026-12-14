@@ -1,9 +1,9 @@
 import { DynastyProvider, useDynasty } from "./context/DynastyContext";
 import { Shell } from "./components/Shell";
 import { CommandCenter } from "./components/CommandCenter";
-import { TradeHubView } from "./components/views/TradeHubView";
-import { PowerMatrixView } from "./components/views/PowerMatrixView";
-import { DraftCapitalView } from "./components/views/DraftCapitalView";
+import { TradeMarketView } from "./components/views/TradeMarketView";
+import { PowerAuditView } from "./components/views/PowerAuditView";
+import { DraftCentralView } from "./components/views/DraftCentralView";
 import { MockDraftView } from "./components/views/MockDraftView";
 import { HistoryView } from "./components/views/HistoryView";
 import { DraftKingsView } from "./components/views/DraftKingsView";
@@ -14,9 +14,9 @@ function WorkspaceRouter() {
   return (
     <Shell>
       {workspace === "command" && <CommandCenter />}
-      {workspace === "trade-hub" && <TradeHubView />}
-      {workspace === "power" && <PowerMatrixView />}
-      {workspace === "capital" && <DraftCapitalView />}
+      {workspace === "trade-market" && <TradeMarketView />}
+      {workspace === "power-audit" && <PowerAuditView />}
+      {workspace === "draft-central" && <DraftCentralView />}
       {workspace === "mock-draft" && <MockDraftView />}
       {workspace === "history" && <HistoryView />}
       {workspace === "draftkings" && <DraftKingsView />}

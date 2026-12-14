@@ -3,9 +3,9 @@ export type AssetPos = Position | "PICK";
 
 export type WorkspaceId =
   | "command"
-  | "trade-hub"
-  | "power"
-  | "capital"
+  | "trade-market"
+  | "power-audit"
+  | "draft-central"
   | "mock-draft"
   | "history"
   | "draftkings";
@@ -13,13 +13,9 @@ export type WorkspaceId =
 export type CommandTabId =
   | "todo"
   | "trade"
-  | "finder"
   | "roster"
   | "lineup"
-  | "waivers"
-  | "draft"
-  | "audit"
-  | "ai";
+  | "waivers";
 
 export interface SleeperUser {
   user_id: string;
@@ -468,3 +464,19 @@ export interface DkSavedLineup {
   }>;
 }
 
+export interface DkEntrySlotValue {
+  slotLabel: DkSlotLabel;
+  rawText: string;
+  playerName: string;
+  playerDkId: number | null;
+  locked: boolean;
+}
+
+export interface DkEntryRow {
+  entryId: string;
+  contestName: string;
+  contestId: string;
+  entryFee: string;
+  mode: DkSlateMode;
+  slots: DkEntrySlotValue[];
+}

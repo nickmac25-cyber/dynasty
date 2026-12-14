@@ -37,21 +37,17 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: "roster", label: "Roster, Taxi & News", shortLabel: "Roster", workspace: "command", tab: "roster" },
       { id: "trade", label: "Trade Calculator", shortLabel: "Calculator", workspace: "command", tab: "trade" },
-      { id: "finder", label: "Trade Finder", shortLabel: "Trade Finder", workspace: "command", tab: "finder" },
-      { id: "trade-hub", label: "Trade Hub & Grades", shortLabel: "Trade Hub", workspace: "trade-hub" },
+      { id: "trade-market", label: "Trade Market", shortLabel: "Trade Market", workspace: "trade-market" },
     ],
   },
   {
     id: "league",
     title: "League & Draft",
     items: [
-      { id: "audit", label: "Team Audit & Ranks", shortLabel: "Team Audit", workspace: "command", tab: "audit" },
-      { id: "power", label: "Power, Age & Odds", shortLabel: "Power & Odds", workspace: "power" },
-      { id: "capital", label: "Draft Capital", shortLabel: "Capital", workspace: "capital" },
-      { id: "draft", label: "Draft Room & Rookies", shortLabel: "Draft Room", workspace: "command", tab: "draft" },
+      { id: "power-audit", label: "League Power & Audit", shortLabel: "Power & Audit", workspace: "power-audit" },
+      { id: "draft-central", label: "Draft Central", shortLabel: "Draft Central", workspace: "draft-central" },
       { id: "mock-draft", label: "Mock Draft Sim", shortLabel: "Mock Draft", workspace: "mock-draft" },
       { id: "history", label: "Franchise History", shortLabel: "History", workspace: "history" },
-      { id: "ai", label: "AI GM & Weights", shortLabel: "AI GM", workspace: "command", tab: "ai" },
     ],
   },
 ];

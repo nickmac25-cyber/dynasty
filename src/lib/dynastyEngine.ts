@@ -29,11 +29,60 @@ export const SLOT_ELIG: Record<string, Position[]> = {
   WRRB_FLEX: ["RB", "WR"],
 };
 
+function interpolateAgeCurve(age: number, knots: Array<[number, number]>): number {
+  if (age <= knots[0][0]) return knots[0][1];
+  for (let i = 1; i < knots.length; i++) {
+    const [a0, v0] = knots[i - 1];
+    const [a1, v1] = knots[i];
+    if (age <= a1) {
+      const t = (age - a0) / Math.max(0.0001, a1 - a0);
+      return v0 + t * (v1 - v0);
+    }
+  }
+  return knots[knots.length - 1][1];
+}
+
+const AGE_CURVE_KNOTS: Record<Position, Array<[number, number]>> = {
+  QB: [
+    [22, 1.01],
+    [32.5, 1.0],
+    [34.5, 0.94],
+    [36.5, 0.85],
+    [39, 0.72],
+  ],
+  RB: [
+    [21.5, 1.04],
+    [23.5, 1.02],
+    [25, 0.99],
+    [26, 0.91],
+    [27, 0.81],
+    [28.5, 0.72],
+    [30, 0.65],
+  ],
+  WR: [
+    [22, 1.03],
+    [24.5, 1.01],
+    [28, 0.985],
+    [29, 0.91],
+    [30, 0.82],
+    [31.5, 0.74],
+    [33, 0.68],
+  ],
+  TE: [
+    [23, 1.03],
+    [25.5, 1.01],
+    [29.5, 0.99],
+    [31, 0.9],
+    [32.5, 0.79],
+    [34, 0.72],
+  ],
+};
+
 export const AGE_F: Record<Position, (age: number) => number> = {
-  QB: (a) => (a <= 33 ? 1.0 : a <= 36 ? 0.88 : 0.72),
-  RB: (a) => (a <= 23 ? 1.04 : a <= 25 ? 1.0 : a === 26 ? 0.9 : a === 27 ? 0.8 : 0.68),
-  WR: (a) => (a <= 24 ? 1.03 : a <= 28 ? 1.0 : a === 29 ? 0.9 : a === 30 ? 0.82 : 0.7),
-  TE: (a) => (a <= 25 ? 1.03 : a <= 30 ? 1.0 : a === 31 ? 0.9 : 0.75),
+  QB: (a) => interpolateAgeCurve(a, AGE_CURVE_KNOTS.QB),
+  RB: (a) => interpolateAgeCurve(a, AGE_CURVE_KNOTS.RB),
+  WR: (a) => interpolateAgeCurve(a, AGE_CURVE_KNOTS.WR),
+  TE: (a) => interpolateAgeCurve(a, AGE_CURVE_KNOTS.TE),
 };
 
 export interface ProspectSeed {
@@ -226,13 +275,18 @@ export function blendValues(
   );
 }
 
-export function projV(asset: { pos: AssetPos; age: number | null; v: number; pick?: boolean }, yearsOut: number): number {
+export function projV(
+  asset: { pos: AssetPos; age: number | null; v: number; pick?: boolean },
+  yearsOut: number,
+  weekProgress = 0
+): number {
   if (asset.pick) return asset.v;
   let v = asset.v || 0;
-  const baseAge = Math.floor(asset.age || 26);
+  const effectiveFraction = Math.max(0, Math.min(1, weekProgress));
+  const baseAge = (asset.age ?? 26) + effectiveFraction;
   const fn = AGE_F[asset.pos as Position] || (() => 1);
   for (let i = 0; i < yearsOut; i++) {
-    v *= fn(baseAge + i);
+    v *= fn(baseAge + i + 0.5);
   }
   return Math.round(v);
 }
@@ -257,6 +311,12 @@ export function ageFlag(asset: {
 
 export const studAdj = (list: Array<{ v: number }>): number =>
   list.reduce((s, p) => s + Math.pow((p.v || 0) / 100, 1.8), 0);
+
+export const cornerstoneIndex = (list: Array<{ v: number }>): number => {
+  const raw = studAdj(list);
+  const eliteAnchor = Math.pow(100, 1.8);
+  return Math.round(Math.min(10000, (raw / eliteAnchor) * 10000));
+};
 
 export interface RawMarketPayload {
   cachedAt: number;
@@ -545,7 +605,8 @@ export function buildTeamsFromSleeper(
   rosters: SleeperRoster[],
   users: SleeperLeagueUser[],
   traded: TradedPick[],
-  market: MarketEngineResult
+  market: MarketEngineResult,
+  weekProgress = 0
 ): TeamData[] {
   const tname = (rid: number) => {
     const r = rosters.find((x) => x.roster_id === rid);
@@ -666,9 +727,9 @@ export function buildTeamsFromSleeper(
       (p) => p.v >= 2000 && p.age && p.age >= (CLIFF[p.pos as Position] || 30)
     ).length;
 
-    const y1 = playersOnly.reduce((s, p) => s + projV(p, 1), 0) + picksV;
-    const y2 = playersOnly.reduce((s, p) => s + projV(p, 2), 0) + picksV;
-    const y3 = playersOnly.reduce((s, p) => s + projV(p, 3), 0) + picksV;
+    const y1 = playersOnly.reduce((s, p) => s + projV(p, 1, weekProgress), 0) + picksV;
+    const y2 = playersOnly.reduce((s, p) => s + projV(p, 2, weekProgress), 0) + picksV;
+    const y3 = playersOnly.reduce((s, p) => s + projV(p, 3, weekProgress), 0) + picksV;
 
     const byPos: Record<Position, TeamAsset[]> = {
       QB: playersOnly.filter((p) => p.pos === "QB"),
@@ -725,7 +786,8 @@ export function runMonteCarloOdds(
   teams: TeamData[],
   allWeeks: SleeperMatchupEntry[][],
   lg: SleeperLeague,
-  iterations = 2500
+  iterations = 2500,
+  baselineStarterVByRid?: Map<number, number>
 ): PlayoffOddsRow[] {
   const playoffStart = lg.settings?.playoff_week_start || 15;
   const regWeeksTotal = Math.max(1, playoffStart - 1);
@@ -761,9 +823,17 @@ export function runMonteCarloOdds(
   teams.forEach((t) => {
     const list = ap[t.rid].ptsList;
     if (list.length >= 2) {
-      const mean = list.reduce((s, x) => s + x, 0) / list.length;
-      const variance = list.reduce((s, x) => s + Math.pow(x - mean, 2), 0) / list.length;
-      statsByRid.set(t.rid, { mean, std: Math.max(12, Math.sqrt(variance)) });
+      const baseMean = list.reduce((s, x) => s + x, 0) / list.length;
+      const variance = list.reduce((s, x) => s + Math.pow(x - baseMean, 2), 0) / list.length;
+      const baseStarterV = baselineStarterVByRid?.get(t.rid);
+      const starterShiftPts =
+        baseStarterV !== undefined && baseStarterV !== t.starterV
+          ? ((t.starterV - baseStarterV) / maxStart) * 26
+          : 0;
+      statsByRid.set(t.rid, {
+        mean: Math.max(45, baseMean + starterShiftPts),
+        std: Math.max(12, Math.sqrt(variance)),
+      });
     } else {
       const baseline = 95 + (t.starterV / maxStart) * 45;
       statsByRid.set(t.rid, { mean: baseline, std: 19 });

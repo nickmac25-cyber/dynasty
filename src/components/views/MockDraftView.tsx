@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, X } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
 import { POS, PROSPECT_CLASSES } from "../../lib/dynastyEngine";
 import { analyzeTeamPositionalRooms } from "../../lib/leagueAnalysis";
@@ -31,6 +32,13 @@ interface MockProspect {
   drafted: boolean;
 }
 
+interface TradeUpPackage {
+  label: string;
+  picks: MockSlot[];
+  totalVal: number;
+  delta: number;
+}
+
 const POS_COLOR: Record<Position, string> = {
   QB: "text-rose-400",
   RB: "text-emerald-400",
@@ -56,6 +64,7 @@ export function MockDraftView() {
 
   const [tradeMyIdx, setTradeMyIdx] = useState<number>(0);
   const [tradeTargetIdx, setTradeTargetIdx] = useState<number>(0);
+  const [popoverTargetIdx, setPopoverTargetIdx] = useState<number | null>(null);
 
   const simTimerRef = useRef<number | null>(null);
 
@@ -155,6 +164,7 @@ export function MockDraftView() {
     setSlots(builtSlots);
     setPool(builtPool);
     setCursor(0);
+    setPopoverTargetIdx(null);
     const firstMine = builtSlots.findIndex((s) => s.isMine);
     setTradeMyIdx(firstMine >= 0 ? firstMine : 0);
     const firstOther = builtSlots.findIndex((s) => !s.isMine);
@@ -179,8 +189,9 @@ export function MockDraftView() {
         prevSlots.map((s, idx) => (idx === cursor ? { ...s, player: chosen } : s))
       );
       setCursor((c) => c + 1);
+      if (popoverTargetIdx === curSlot.index) setPopoverTargetIdx(null);
     },
-    [slots, cursor, pool]
+    [slots, cursor, pool, popoverTargetIdx]
   );
 
   const pickBestForTeam = useCallback(
@@ -270,6 +281,95 @@ export function MockDraftView() {
   const tgPickObj = effectiveTradeTargetIdx >= 0 ? slots[effectiveTradeTargetIdx] : undefined;
   const swapGap = myPickObj && tgPickObj ? Math.abs(myPickObj.pickVal - tgPickObj.pickVal) : 0;
 
+  const popoverSlot = useMemo(
+    () =>
+      popoverTargetIdx !== null
+        ? slots.find((s) => s.index === popoverTargetIdx && !s.isMine && !s.player) || null
+        : null,
+    [popoverTargetIdx, slots]
+  );
+
+  // Build fair 1-pick & 2-pick Trade Up packages from user's unmade picks
+  const fairTradePackages = useMemo<TradeUpPackage[]>(() => {
+    if (!popoverSlot || unmadeMine.length === 0) return [];
+    const targetVal = popoverSlot.pickVal;
+    const pkgs: TradeUpPackage[] = [];
+
+    // 1-pick swaps
+    for (const p of unmadeMine) {
+      if (p.index === popoverSlot.index) continue;
+      const diff = p.pickVal - targetVal;
+      if (Math.abs(diff) <= Math.max(600, targetVal * 0.28)) {
+        pkgs.push({
+          label: `${p.label}`,
+          picks: [p],
+          totalVal: p.pickVal,
+          delta: diff,
+        });
+      }
+    }
+
+    // 2-pick packages (typically trading later picks to move up)
+    for (let i = 0; i < unmadeMine.length; i++) {
+      for (let j = i + 1; j < unmadeMine.length; j++) {
+        const a = unmadeMine[i];
+        const b = unmadeMine[j];
+        if (a.index <= popoverSlot.index && b.index <= popoverSlot.index) continue;
+        const tot = a.pickVal + b.pickVal;
+        const diff = tot - targetVal;
+        if (diff >= -Math.max(400, targetVal * 0.14) && diff <= Math.max(950, targetVal * 0.35)) {
+          pkgs.push({
+            label: `${a.label} + ${b.label}`,
+            picks: [a, b],
+            totalVal: tot,
+            delta: diff,
+          });
+        }
+      }
+    }
+
+    return pkgs
+      .sort((a, b) => Math.abs(a.delta) - Math.abs(b.delta))
+      .slice(0, 3);
+  }, [popoverSlot, unmadeMine]);
+
+  const executeTradePackage = (targetSlot: MockSlot, myPicks: MockSlot[]) => {
+    if (!myTeam || !myPicks.length) return;
+    if (targetSlot.player || myPicks.some((p) => p.player)) {
+      showToast("Can only swap unmade draft picks.", "info");
+      return;
+    }
+    const giveIdxSet = new Set(myPicks.map((p) => p.index));
+    setSlots((prev) =>
+      prev.map((s) => {
+        if (s.index === targetSlot.index) {
+          return {
+            ...s,
+            ownerRid: myTeam.rid,
+            ownerName: myTeam.name,
+            isMine: true,
+            isTraded: true,
+          };
+        }
+        if (giveIdxSet.has(s.index)) {
+          return {
+            ...s,
+            ownerRid: targetSlot.ownerRid,
+            ownerName: targetSlot.ownerName,
+            isMine: false,
+            isTraded: true,
+          };
+        }
+        return s;
+      })
+    );
+    setPopoverTargetIdx(null);
+    showToast(
+      `Traded ${myPicks.map((p) => p.label).join(" + ")} to ${targetSlot.ownerName} for ${targetSlot.label}.`,
+      "success"
+    );
+  };
+
   const handleSwapEffectivePicks = () => {
     const mySlot = myPickObj;
     const tgSlot = tgPickObj;
@@ -318,22 +418,22 @@ export function MockDraftView() {
 
   return (
     <div className="space-y-5">
-      <div className="border-b border-slate-800 pb-3">
+      <div className="border-b border-white/10 pb-3">
         <h1 className="text-xl font-bold text-white">Rookie Mock Draft Simulator</h1>
         <p className="text-xs text-slate-400">
-          Synced Sleeper traded picks · MaxPF/standings slot projection · CPU team-need drafting · Pick trade-up/down simulator.
+          Synced Sleeper traded picks · MaxPF/standings slot projection · CPU team-need drafting · Click any CPU pick on the board to trade up.
         </p>
       </div>
 
       {/* Controls Bar */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           <label className="text-slate-400">
             Year
             <select
               value={draftYr}
               onChange={(e) => setDraftYr(e.target.value)}
-              className="ml-1.5 bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold"
+              className="ml-1.5 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-semibold"
             >
               {[curYr, curYr + 1, curYr + 2].map((y) => (
                 <option key={y} value={String(y)}>
@@ -347,7 +447,7 @@ export function MockDraftView() {
             <select
               value={numRounds}
               onChange={(e) => setNumRounds(Number(e.target.value))}
-              className="ml-1.5 bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold"
+              className="ml-1.5 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-semibold"
             >
               <option value={3}>3 Rounds</option>
               <option value={4}>4 Rounds</option>
@@ -359,7 +459,7 @@ export function MockDraftView() {
             <select
               value={slotBasis}
               onChange={(e) => setSlotBasis(e.target.value as "maxpf_standings" | "record" | "roster_val")}
-              className="ml-1.5 bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold"
+              className="ml-1.5 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-semibold"
             >
               <option value="maxpf_standings">Standings + MaxPF</option>
               <option value="record">Record &amp; PF</option>
@@ -371,7 +471,7 @@ export function MockDraftView() {
             <select
               value={aiMode}
               onChange={(e) => setAiMode(e.target.value as "hybrid" | "bpa" | "need")}
-              className="ml-1.5 bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold"
+              className="ml-1.5 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white font-semibold"
             >
               <option value="hybrid">Balanced (70/30)</option>
               <option value="bpa">BPA (100% Value)</option>
@@ -394,7 +494,7 @@ export function MockDraftView() {
             type="button"
             onClick={stepCpu}
             disabled={!curSlot}
-            className="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-semibold px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+            className="bg-[#0B0F17] hover:bg-slate-800 disabled:opacity-40 text-slate-200 font-semibold px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer"
           >
             Sim Next Pick
           </button>
@@ -410,7 +510,7 @@ export function MockDraftView() {
             type="button"
             onClick={undoPick}
             disabled={cursor <= 0}
-            className="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 font-semibold px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+            className="bg-[#0B0F17] hover:bg-slate-800 disabled:opacity-40 text-amber-300 font-semibold px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer"
           >
             Undo
           </button>
@@ -427,7 +527,7 @@ export function MockDraftView() {
       {/* Clock Banner */}
       <section
         className={`rounded-xl p-4 border flex flex-wrap items-center justify-between gap-4 ${
-          isUserClock ? "bg-emerald-950/30 border-emerald-500/60" : "bg-[#111827] border-slate-800"
+          isUserClock ? "bg-emerald-950/30 border-emerald-500/60" : "bg-[#111827] border-white/10"
         }`}
       >
         {!curSlot ? (
@@ -440,7 +540,7 @@ export function MockDraftView() {
         ) : (
           <>
             <div>
-              <div className="text-xs font-mono text-slate-400">
+              <div className="text-xs font-mono text-slate-400 tabular-nums">
                 <span className={isUserClock ? "text-emerald-400 font-bold" : "text-slate-300 font-semibold"}>
                   {isUserClock ? "YOU ARE ON THE CLOCK" : "CPU ON THE CLOCK"}
                 </span>
@@ -454,7 +554,7 @@ export function MockDraftView() {
                 </span>
               </div>
             </div>
-            <div className="text-xs text-slate-400 font-mono">
+            <div className="text-xs text-slate-400 font-mono tabular-nums">
               Progress: {cursor} / {slots.length}
             </div>
           </>
@@ -464,7 +564,7 @@ export function MockDraftView() {
       {/* 3-Column Draft Room */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Big Board */}
-        <section className="lg:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col">
+        <section className="lg:col-span-5 bg-[#111827] border border-white/10 rounded-xl p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="text-sm font-bold text-white">Rookie Big Board ({draftYr})</h2>
             <div className="flex gap-1">
@@ -475,8 +575,8 @@ export function MockDraftView() {
                   onClick={() => setPosFilter(pos)}
                   className={`px-2 py-1 rounded text-xs font-semibold cursor-pointer ${
                     posFilter === pos
-                      ? "bg-emerald-600 text-white"
-                      : "bg-[#090d16] text-slate-400 border border-slate-800"
+                      ? "bg-emerald-500 text-slate-950"
+                      : "bg-[#0B0F17] text-slate-400 border border-white/10"
                   }`}
                 >
                   {pos}
@@ -488,9 +588,9 @@ export function MockDraftView() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter prospect..."
-            className="bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white mb-3"
+            className="bg-[#0B0F17] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white mb-3"
           />
-          <div className="divide-y divide-slate-800/80 max-h-[540px] overflow-y-auto pr-1">
+          <div className="divide-y divide-white/[0.06] max-h-[540px] overflow-y-auto pr-1">
             {availPool.map((p) => (
               <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                 <div className="min-w-0 truncate">
@@ -499,14 +599,16 @@ export function MockDraftView() {
                   <span className="text-slate-500 ml-1.5">· {p.team}</span>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="font-mono text-slate-300 font-semibold">{p.val.toLocaleString()}</span>
+                  <span className="font-mono text-slate-300 font-semibold tabular-nums">
+                    {p.val.toLocaleString()}
+                  </span>
                   <button
                     type="button"
                     disabled={!curSlot}
                     onClick={() => makePick(p.id)}
                     className={`px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-40 ${
                       isUserClock
-                        ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
                         : "bg-slate-800 hover:bg-slate-700 text-slate-200"
                     }`}
                   >
@@ -518,53 +620,131 @@ export function MockDraftView() {
           </div>
         </section>
 
-        {/* Draft Board */}
-        <section className="lg:col-span-4 bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col">
-          <h2 className="text-sm font-bold text-white mb-3">Draft Board &amp; Pick Ownership</h2>
+        {/* Draft Board with Interactive Trade-Up Popover */}
+        <section className="lg:col-span-4 bg-[#111827] border border-white/10 rounded-xl p-4 flex flex-col">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-sm font-bold text-white">Draft Board &amp; Pick Ownership</h2>
+            <span className="text-[11px] text-slate-400">Click CPU pick to trade up</span>
+          </div>
           <div className="space-y-1.5 max-h-[590px] overflow-y-auto pr-1">
-            {slots.map((s) => (
-              <div
-                key={s.index}
-                className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs ${
-                  s.index === cursor
-                    ? "border-emerald-500 bg-emerald-500/10"
-                    : s.isMine
-                    ? "border-indigo-500/40 bg-indigo-950/20"
-                    : "border-slate-800 bg-[#0f172a]"
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="truncate">
-                    <span className="font-mono font-bold text-slate-300 mr-2">{s.label}</span>
-                    <span className={s.isMine ? "font-semibold text-indigo-300" : "font-medium text-slate-200"}>
-                      {s.ownerName}
-                    </span>
-                    {s.isTraded && <span className="text-amber-300 ml-1.5">via {s.origName}</span>}
-                  </div>
-                  {s.player ? (
-                    <div className="mt-0.5">
-                      <span className={`font-mono font-bold mr-1.5 ${POS_COLOR[s.player.pos]}`}>
-                        {s.player.pos}
-                      </span>
-                      <span className="font-semibold text-white">{s.player.name}</span>
+            {slots.map((s) => {
+              const canTradeUp = !s.isMine && !s.player;
+              const isPopoverOpen = popoverTargetIdx === s.index;
+
+              return (
+                <div key={s.index} className="space-y-1.5">
+                  <div
+                    onClick={() => {
+                      if (!canTradeUp) return;
+                      setTradeTargetIdx(s.index);
+                      setPopoverTargetIdx(isPopoverOpen ? null : s.index);
+                    }}
+                    className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                      s.index === cursor
+                        ? "border-emerald-500 bg-emerald-500/10"
+                        : isPopoverOpen
+                        ? "border-sky-400 bg-sky-500/10"
+                        : s.isMine
+                        ? "border-indigo-500/40 bg-indigo-950/20"
+                        : "border-white/10 bg-[#0B0F17]"
+                    } ${canTradeUp ? "cursor-pointer hover:border-sky-500/50" : ""}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate">
+                        <span className="font-mono font-bold text-slate-300 mr-2 tabular-nums">{s.label}</span>
+                        <span className={s.isMine ? "font-semibold text-indigo-300" : "font-medium text-slate-200"}>
+                          {s.ownerName}
+                        </span>
+                        {s.isTraded && <span className="text-amber-300 ml-1.5">via {s.origName}</span>}
+                      </div>
+                      {s.player ? (
+                        <div className="mt-0.5">
+                          <span className={`font-mono font-bold mr-1.5 ${POS_COLOR[s.player.pos]}`}>
+                            {s.player.pos}
+                          </span>
+                          <span className="font-semibold text-white">{s.player.name}</span>
+                        </div>
+                      ) : (
+                        <div className="text-slate-500 mt-0.5 flex items-center gap-1.5">
+                          <span>
+                            {s.index === cursor ? "On the clock" : s.isOfficialSlot ? "Official slot" : "Projected"}
+                          </span>
+                          {canTradeUp && (
+                            <span className="inline-flex items-center gap-0.5 text-sky-400 font-medium">
+                              · Trade Up <ArrowUpRight className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="text-slate-500 mt-0.5">
-                      {s.index === cursor ? "On the clock" : s.isOfficialSlot ? "Official slot" : "Projected"}
+                    <span className="font-mono text-slate-400 tabular-nums shrink-0">
+                      {(s.player ? s.player.val : s.pickVal).toLocaleString()}
+                    </span>
+                  </div>
+
+                  {/* Interactive Inline Trade-Up Offer Popover */}
+                  {isPopoverOpen && popoverSlot && (
+                    <div className="rounded-lg border border-sky-500/40 bg-[#0B0F17] p-3 space-y-2.5 text-xs shadow-lg">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-sky-300">
+                            Trade Up Offer for {popoverSlot.label} ({popoverSlot.ownerName})
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                            Target Value: {popoverSlot.pickVal.toLocaleString()}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPopoverTargetIdx(null)}
+                          aria-label="Close trade-up offer"
+                          className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {fairTradePackages.length === 0 ? (
+                        <div className="text-[11px] text-slate-400">
+                          No single or 2-pick combo from your remaining picks closely matches{" "}
+                          {popoverSlot.pickVal.toLocaleString()}. Use the manual Pick Swap below.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {fairTradePackages.map((pkg) => (
+                            <div
+                              key={pkg.label}
+                              className="flex items-center justify-between gap-2 bg-[#111827] border border-white/10 rounded-md px-2.5 py-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate">Offer: {pkg.label}</div>
+                                <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                                  {pkg.totalVal.toLocaleString()} (
+                                  {pkg.delta >= 0 ? `+${pkg.delta}` : pkg.delta})
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => executeTradePackage(popoverSlot, pkg.picks)}
+                                className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                              >
+                                Trade Up
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-                <span className="font-mono text-slate-400 shrink-0">
-                  {(s.player ? s.player.val : s.pickVal).toLocaleString()}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
-        {/* Right: My Haul & Trade-Up Desk */}
+        {/* Right: My Haul & Manual Pick Swap */}
         <section className="lg:col-span-3 space-y-5">
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-4">
+          <div className="bg-[#111827] border border-white/10 rounded-xl p-4">
             <h2 className="text-sm font-bold text-white mb-2">Your Needs &amp; Haul</h2>
             {myTeam && (
               <div className="grid grid-cols-4 gap-1.5 mb-3 text-center">
@@ -572,7 +752,7 @@ export function MockDraftView() {
                   const m = myTeam.needMult[p];
                   const lbl = m >= 1.12 ? "NEED" : m <= 0.92 ? "DEEP" : "OK";
                   return (
-                    <div key={p} className="rounded border border-slate-800 bg-[#0f172a] p-1.5 text-[11px]">
+                    <div key={p} className="rounded border border-white/10 bg-[#0B0F17] p-1.5 text-[11px]">
                       <div className="font-bold text-white">{p}</div>
                       <div className={lbl === "NEED" ? "text-rose-400" : lbl === "DEEP" ? "text-emerald-400" : "text-slate-400"}>
                         {lbl}
@@ -582,21 +762,21 @@ export function MockDraftView() {
                 })}
               </div>
             )}
-            <div className="divide-y divide-slate-800/80 text-xs">
+            <div className="divide-y divide-white/[0.06] text-xs">
               {mySlots.length === 0 ? (
                 <div className="text-slate-500 py-2">You own 0 picks in {draftYr}.</div>
               ) : (
                 mySlots.map((s) => (
                   <div key={s.index} className="py-2 flex items-center justify-between gap-2">
                     <span className="truncate">
-                      <span className="font-mono text-slate-400 mr-1.5">{s.label}</span>
+                      <span className="font-mono text-slate-400 mr-1.5 tabular-nums">{s.label}</span>
                       {s.player ? (
                         <span className="font-semibold text-white">{s.player.name}</span>
                       ) : (
                         <span className="text-slate-500 italic">Pending</span>
                       )}
                     </span>
-                    <span className="font-mono text-emerald-400 shrink-0">
+                    <span className="font-mono text-emerald-400 tabular-nums shrink-0">
                       {(s.player ? s.player.val : s.pickVal).toLocaleString()}
                     </span>
                   </div>
@@ -605,15 +785,15 @@ export function MockDraftView() {
             </div>
           </div>
 
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
-            <h2 className="text-sm font-bold text-white">Pick Trade-Up / Down</h2>
+          <div className="bg-[#111827] border border-white/10 rounded-xl p-4 space-y-3 text-xs">
+            <h2 className="text-sm font-bold text-white">Manual Pick Swap</h2>
             <label className="block text-slate-400">
               Your Pick
               <select
                 value={effectiveTradeMyIdx}
                 disabled={unmadeMine.length === 0}
                 onChange={(e) => setTradeMyIdx(Number(e.target.value))}
-                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
+                className="mt-1 w-full bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
               >
                 {unmadeMine.length === 0 ? (
                   <option value={-1}>No unmade picks left</option>
@@ -632,7 +812,7 @@ export function MockDraftView() {
                 value={effectiveTradeTargetIdx}
                 disabled={unmadeOthers.length === 0}
                 onChange={(e) => setTradeTargetIdx(Number(e.target.value))}
-                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
+                className="mt-1 w-full bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-50"
               >
                 {unmadeOthers.length === 0 ? (
                   <option value={-1}>No unmade rival picks left</option>
@@ -646,8 +826,8 @@ export function MockDraftView() {
               </select>
             </label>
             {myPickObj && tgPickObj && (
-              <div className="pt-2 border-t border-slate-800 space-y-2">
-                <div className="font-mono text-slate-300">
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="font-mono text-slate-300 tabular-nums">
                   {swapGap <= 350
                     ? "Even Swap"
                     : tgPickObj.index < myPickObj.index
@@ -657,7 +837,7 @@ export function MockDraftView() {
                 <button
                   type="button"
                   onClick={handleSwapEffectivePicks}
-                  className="w-full bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 py-1.5 rounded-lg font-semibold cursor-pointer"
+                  className="w-full bg-emerald-600/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 py-1.5 rounded-lg font-semibold cursor-pointer"
                 >
                   Simulate Pick Swap
                 </button>

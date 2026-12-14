@@ -98,11 +98,7 @@ export function LineupTab() {
   const tep = activeLeague.scoring_settings?.bonus_rec_te || 0;
   const passTd = activeLeague.scoring_settings?.pass_td ?? 4;
 
-  const renderPlayerRow = (
-    slotLabel: string,
-    ev: EvaluatedPlayer,
-    isStarterRow: boolean
-  ) => {
+  const renderPlayerRow = (slotLabel: string, ev: EvaluatedPlayer, isStarterRow: boolean) => {
     const isExpanded = expandedId === ev.asset.id;
     const snapText =
       ev.snapPctLatest !== null
@@ -134,11 +130,13 @@ export function LineupTab() {
         ? `vs ${ev.opponent}`
         : "BYE";
 
+    const luckDelta = ev.xfpDelta;
+
     return (
       <Fragment key={`${slotLabel}-${ev.asset.id}`}>
         <tr
           onClick={() => setExpandedId(isExpanded ? null : ev.asset.id)}
-          className="hover:bg-slate-800/35 cursor-pointer transition-colors"
+          className="hover:bg-white/[0.04] cursor-pointer transition-colors"
         >
           <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-400 whitespace-nowrap">
             <span className="inline-flex items-center gap-1.5">
@@ -151,12 +149,24 @@ export function LineupTab() {
             </span>
           </td>
           <td className="py-2.5 px-2 min-w-[180px]">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className={`font-mono text-xs font-bold ${POS_COLOR[ev.pos]}`}>{ev.pos}</span>
               <span className="font-semibold text-white truncate">{ev.asset.name}</span>
               <span className="text-xs text-slate-500 whitespace-nowrap">
                 {ev.asset.team || "FA"} · {statusWarning}
               </span>
+              {luckDelta !== null && Math.abs(luckDelta) >= 1.5 && (
+                <span
+                  title={`Weighted xFP (${ev.xfpAvg?.toFixed(1)}) minus Actual PPG`}
+                  className={`font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap px-1.5 py-0.5 rounded border ${
+                    luckDelta > 0
+                      ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
+                      : "text-amber-300 bg-amber-500/10 border-amber-500/30"
+                  }`}
+                >
+                  {luckDelta > 0 ? `+${luckDelta.toFixed(1)} Unlucky` : `${luckDelta.toFixed(1)} TD Dep`}
+                </span>
+              )}
             </div>
             <div className="text-xs text-slate-400 truncate mt-0.5 max-w-md">{ev.whySummary}</div>
           </td>
@@ -191,8 +201,8 @@ export function LineupTab() {
           </td>
         </tr>
         {isExpanded && (
-          <tr className="bg-[#090d16]">
-            <td colSpan={9} className="px-4 py-3 border-t border-slate-800/70">
+          <tr className="bg-[#0B0F17]">
+            <td colSpan={9} className="px-4 py-3 border-t border-white/[0.08]">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mb-2">
                 <div>
                   <span className="font-semibold text-white">Expert Breakdown: </span>
@@ -201,11 +211,23 @@ export function LineupTab() {
                 <div className="font-mono text-slate-400 tabular-nums">
                   EV Score: <span className="text-white font-semibold">{ev.expertScore.toFixed(1)}</span> · Floor{" "}
                   {ev.floorPts.toFixed(1)} · Ceiling {ev.ceilingPts.toFixed(1)}
+                  {ev.xfpAvg !== null ? (
+                    <>
+                      {" · "}xFP/g <span className="text-sky-400">{ev.xfpAvg.toFixed(1)}</span>
+                      {luckDelta !== null ? (
+                        <span className={luckDelta >= 0 ? "text-emerald-400" : "text-amber-300"}>
+                          {" "}
+                          ({luckDelta >= 0 ? "+" : ""}
+                          {luckDelta.toFixed(1)})
+                        </span>
+                      ) : null}
+                    </>
+                  ) : null}
                 </div>
               </div>
               {ev.recentGames.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs font-mono tabular-nums border-t border-slate-800/70">
+                  <table className="w-full text-left text-xs font-mono tabular-nums border-t border-white/[0.08]">
                     <thead>
                       <tr className="text-slate-500">
                         <th className="py-1.5 pr-3 font-medium">Week</th>
@@ -216,7 +238,7 @@ export function LineupTab() {
                         <th className="py-1.5 pl-2 font-medium text-right">League Pts</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/40 text-slate-300">
+                    <tbody className="divide-y divide-white/[0.05] text-slate-300">
                       {ev.recentGames.map((g) => (
                         <tr key={g.week}>
                           <td className="py-1.5 pr-3">Wk {g.week}</td>
@@ -253,25 +275,23 @@ export function LineupTab() {
   return (
     <div className="space-y-6">
       {/* Control Header & H2H Matchup Context */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
           <div>
             <h2 className="text-lg font-bold text-white">Expert Start/Sit &amp; Matchup Desk</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Driven by usage volume, snap share, TD-smoothed form, offensive pace &amp; DvP ({ppr} PPR · {passTd}pt pass TD{tep > 0 ? ` · +${tep} TEP` : ""}) — not Sleeper projections
+              Driven by usage volume, snap share, xFP luck regression, offensive pace &amp; continuous DvP ({ppr} PPR · {passTd}pt pass TD{tep > 0 ? ` · +${tep} TEP` : ""})
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-[#090d16] border border-slate-800 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-white/10 rounded-lg">
               {(["auto", "balanced", "ceiling", "floor"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setStrategy(m)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    strategy === m
-                      ? "bg-emerald-600 text-white"
-                      : "text-slate-400 hover:text-white"
+                    strategy === m ? "bg-emerald-500 text-slate-950 font-semibold" : "text-slate-400 hover:text-white"
                   }`}
                 >
                   {m === "auto"
@@ -287,7 +307,7 @@ export function LineupTab() {
             <select
               value={selectedWeek}
               onChange={(e) => setSelectedWeek(Number(e.target.value))}
-              className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
             >
               {Array.from({ length: 18 }, (_, i) => i + 1).map((w) => (
                 <option key={w} value={w}>
@@ -299,7 +319,7 @@ export function LineupTab() {
               type="button"
               onClick={() => void refreshWeeklyContext(true)}
               disabled={weeklyLoading}
-              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${weeklyLoading ? "animate-spin" : ""}`} />
               {weeklyLoading ? "Syncing..." : "Refresh"}
@@ -307,9 +327,7 @@ export function LineupTab() {
           </div>
         </div>
 
-        {weeklyError && (
-          <div className="mt-3 text-xs text-rose-400">{weeklyError}</div>
-        )}
+        {weeklyError && <div className="mt-3 text-xs text-rose-400">{weeklyError}</div>}
 
         {analysis && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4">
@@ -362,7 +380,7 @@ export function LineupTab() {
                   ? `${analysis.recommendedSwaps.length} Swap${analysis.recommendedSwaps.length > 1 ? "s" : ""}`
                   : "Optimal"}
               </div>
-              <div className="text-xs text-slate-500 mt-0.5">
+              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
                 {analysis.closeBattles.length} close flex/bench call{analysis.closeBattles.length === 1 ? "" : "s"}
               </div>
             </div>
@@ -373,7 +391,7 @@ export function LineupTab() {
       {/* Recommended Swaps & Close Start/Sit Calls */}
       {analysis && (analysis.recommendedSwaps.length > 0 || analysis.closeBattles.length > 0) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+          <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
             <h3 className="font-bold text-white text-sm">Recommended Starter Swaps</h3>
             <p className="text-xs text-slate-400 mb-3">
               Changes against your currently saved Sleeper starting lineup.
@@ -383,7 +401,7 @@ export function LineupTab() {
                 Your current Sleeper starters already match the expert optimal lineup.
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/80">
+              <div className="divide-y divide-white/[0.06]">
                 {analysis.recommendedSwaps.map((sw, idx) => (
                   <div key={idx} className="py-3 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-sm">
@@ -404,7 +422,7 @@ export function LineupTab() {
             )}
           </section>
 
-          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+          <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
             <h3 className="font-bold text-white text-sm">Tightest Start / Sit Decisions</h3>
             <p className="text-xs text-slate-400 mb-3">
               Bench alternatives within 3.8 EV points of your last active starter.
@@ -414,7 +432,7 @@ export function LineupTab() {
                 Clear separation between your starters and bench this week.
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/80">
+              <div className="divide-y divide-white/[0.06]">
                 {analysis.closeBattles.map((b, idx) => (
                   <div key={idx} className="py-3 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-sm">
@@ -438,12 +456,12 @@ export function LineupTab() {
 
       {/* Optimal Starters + Bench Table + Optional Scheme JSON */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="lg:col-span-2 bg-[#111827] border border-white/10 rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className="font-bold text-white text-sm">Optimal Starting Lineup &amp; Bench</h3>
               <p className="text-xs text-slate-400">
-                Click any player row to expand last 4 weeks of snaps, targets/carries, red-zone looks, and scoring.
+                Click any player row to expand last 4 weeks of snaps, targets/carries, red-zone looks, and xFP luck.
               </p>
             </div>
           </div>
@@ -452,9 +470,9 @@ export function LineupTab() {
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-slate-800 text-xs text-slate-400">
+                  <tr className="border-b border-white/10 text-xs text-slate-400">
                     <th className="py-2 px-3 font-medium">Slot</th>
-                    <th className="py-2 px-2 font-medium">Player &amp; Reasoning</th>
+                    <th className="py-2 px-2 font-medium">Player, xFP Luck &amp; Reasoning</th>
                     <th className="py-2 px-2 font-medium text-right">Snaps</th>
                     <th className="py-2 px-2 font-medium text-right hidden sm:table-cell">Usage</th>
                     <th className="py-2 px-2 font-medium text-right hidden md:table-cell">DvP</th>
@@ -464,7 +482,7 @@ export function LineupTab() {
                     <th className="py-2 px-3 font-medium text-right">Verdict</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody className="divide-y divide-white/[0.06]">
                   {analysis.chosen.map((c, idx) =>
                     c.player ? (
                       renderPlayerRow(c.slot, c.player, true)
@@ -481,13 +499,13 @@ export function LineupTab() {
                 {analysis.bench.length > 0 && (
                   <>
                     <thead>
-                      <tr className="border-y border-slate-800 bg-[#090d16]/70 text-xs text-slate-400">
+                      <tr className="border-y border-white/10 bg-[#0B0F17]/80 text-xs text-slate-400">
                         <th colSpan={9} className="py-2 px-3 font-semibold">
                           Bench &amp; Sit Candidates
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-white/[0.06]">
                       {analysis.bench.map((b) => renderPlayerRow("BN", b, false))}
                     </tbody>
                   </>
@@ -497,28 +515,28 @@ export function LineupTab() {
           )}
         </section>
 
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5 flex flex-col">
           <h3 className="font-bold text-white text-sm mb-1">Defensive Scheme Matchups</h3>
           <p className="text-xs text-slate-400 mb-3">
-            Built-in DvP defense ranks run automatically from Sleeper NFL stats. Optionally layer a custom <code className="text-emerald-400">matchups.json</code> feed from GitHub.
+            Built-in continuous DvP defense curves run automatically from Sleeper NFL stats. Optionally layer a custom <code className="text-emerald-400">matchups.json</code> feed from GitHub.
           </p>
           <input
             value={repo}
             onChange={(e) => setRepo(e.target.value)}
             placeholder="owner/repo"
-            className="bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white mb-2"
+            className="bg-[#0B0F17] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white mb-2"
           />
           <button
             type="button"
             onClick={() => void loadMatchupsJson()}
-            className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-700 mb-3 cursor-pointer"
+            className="bg-[#0B0F17] hover:bg-slate-800 text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg border border-white/10 mb-3 cursor-pointer"
           >
             Fetch matchups.json
           </button>
           {ghStatus && <div className="text-xs text-slate-400 mb-2">{ghStatus}</div>}
 
           {weeklyContext && Object.keys(weeklyContext.dvp).length > 0 && (
-            <div className="mt-2 pt-3 border-t border-slate-800">
+            <div className="mt-2 pt-3 border-t border-white/10">
               <div className="text-xs font-semibold text-white mb-2">
                 Softest Defenses (Last 4 Wks DvP)
               </div>
@@ -543,7 +561,7 @@ export function LineupTab() {
           )}
 
           {matchupsData && (
-            <pre className="mt-3 text-[11px] font-mono text-slate-400 bg-[#090d16] border border-slate-800 rounded-lg p-3 overflow-auto max-h-56">
+            <pre className="mt-3 text-[11px] font-mono text-slate-400 bg-[#0B0F17] border border-white/10 rounded-lg p-3 overflow-auto max-h-56">
               {JSON.stringify(matchupsData, null, 2).slice(0, 1200)}
             </pre>
           )}

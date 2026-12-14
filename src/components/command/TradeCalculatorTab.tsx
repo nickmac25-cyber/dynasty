@@ -1,9 +1,16 @@
 import { useMemo, useState } from "react";
-import { Sparkles, Copy, Trash2 } from "lucide-react";
+import { Activity, Copy, Sparkles, Trash2 } from "lucide-react";
 import { useDynasty } from "../../context/DynastyContext";
-import { POS, projV, studAdj } from "../../lib/dynastyEngine";
+import {
+  calcOptimalStarters,
+  cornerstoneIndex,
+  POS,
+  projV,
+  runMonteCarloOdds,
+} from "../../lib/dynastyEngine";
 import { analyzeTeamPositionalRooms, evaluateTeamPosture } from "../../lib/leagueAnalysis";
-import type { TeamAsset } from "../../types/dynasty";
+import type { TeamAsset, TeamData } from "../../types/dynasty";
+import { ConsensusRangeBar } from "../ConsensusRangeBar";
 
 const POS_COLOR: Record<string, string> = {
   QB: "text-rose-400",
@@ -19,6 +26,8 @@ export function TradeCalculatorTab() {
     viewRid,
     activeLeague,
     playoffOdds,
+    seasonWeeks,
+    weekProgress,
     postureOverride,
     market,
     sideA,
@@ -27,6 +36,8 @@ export function TradeCalculatorTab() {
     setSideB,
     partnerRid,
     setPartnerRid,
+    setInspectedPlayer,
+    setCommandPaletteOpen,
     showToast,
   } = useDynasty();
 
@@ -39,6 +50,7 @@ export function TradeCalculatorTab() {
 
   const [pickAId, setPickAId] = useState<string>("");
   const [pickBId, setPickBId] = useState<string>("");
+  const [simActive, setSimActive] = useState<boolean>(false);
   const [aiPitch, setAiPitch] = useState<string>("");
   const [pitchLoading, setPitchLoading] = useState<boolean>(false);
   const [pitchError, setPitchError] = useState<string | null>(null);
@@ -75,14 +87,16 @@ export function TradeCalculatorTab() {
 
   const rawA = sideA.reduce((s, a) => s + a.v, 0);
   const rawB = sideB.reduce((s, a) => s + a.v, 0);
-  const adjA = Math.round(studAdj(sideA));
-  const adjB = Math.round(studAdj(sideB));
-  const yr3A = sideA.reduce((s, a) => s + (a.pick ? a.v : projV(a, 3)), 0);
-  const yr3B = sideB.reduce((s, a) => s + (a.pick ? a.v : projV(a, 3)), 0);
-  const studEdge = adjB - adjA;
+  const cIdxA = cornerstoneIndex(sideA);
+  const cIdxB = cornerstoneIndex(sideB);
+  const cEdge = cIdxB - cIdxA;
+  const yr3A = sideA.reduce((s, a) => s + (a.pick ? a.v : projV(a, 3, weekProgress)), 0);
+  const yr3B = sideB.reduce((s, a) => s + (a.pick ? a.v : projV(a, 3, weekProgress)), 0);
   const yr3Edge = yr3B - yr3A;
   const tot = rawA + rawB;
   const pctA = tot ? Math.round((rawA / tot) * 100) : 50;
+  const cTot = cIdxA + cIdxB;
+  const cPctA = cTot ? Math.round((cIdxA / cTot) * 100) : 50;
 
   let verdict = "Select players or picks on both sides to evaluate";
   let verdictColor = "text-white";
@@ -90,7 +104,7 @@ export function TradeCalculatorTab() {
     const diff = rawB - rawA;
     const gapPct = Math.round((Math.abs(diff) / Math.max(rawA, rawB, 1)) * 100);
     if (gapPct <= 7) {
-      verdict = `Fair Deal (${gapPct}% gap) · Stud edge ${studEdge >= 0 ? "favors You" : "favors Partner"}`;
+      verdict = `Fair Deal (${gapPct}% gap) · Cornerstone edge ${cEdge >= 0 ? "favors You" : "favors Partner"}`;
       verdictColor = "text-slate-100";
     } else if (diff > 0) {
       verdict = `Value Win (+${diff.toLocaleString()} raw / +${gapPct}%)`;
@@ -100,6 +114,63 @@ export function TradeCalculatorTab() {
       verdictColor = "text-rose-400";
     }
   }
+
+  const seasonImpact = useMemo(() => {
+    if (!simActive || !me || !partner || !activeLeague || (!sideA.length && !sideB.length)) {
+      return null;
+    }
+
+    const giveIds = new Set(sideA.map((a) => a.id));
+    const getIds = new Set(sideB.map((a) => a.id));
+
+    const baselineStarterVByRid = new Map<number, number>(teams.map((t) => [t.rid, t.starterV]));
+    const simTeams: TeamData[] = teams.map((t) => {
+      if (t.rid !== me.rid && t.rid !== partner.rid) return t;
+      let nextAssets: TeamAsset[];
+      if (t.rid === me.rid) {
+        nextAssets = [...t.assets.filter((a) => !giveIds.has(a.id)), ...sideB];
+      } else {
+        nextAssets = [...t.assets.filter((a) => !getIds.has(a.id)), ...sideA];
+      }
+      const nextPlayers = nextAssets.filter((a) => !a.pick);
+      const nextPicksV = nextAssets.filter((a) => a.pick).reduce((s, a) => s + a.v, 0);
+      const nextStarterV = calcOptimalStarters(nextPlayers, activeLeague.roster_positions).total;
+      const nextTotalV = nextAssets.reduce((s, a) => s + a.v, 0);
+      const nextY3 = nextPlayers.reduce((s, p) => s + projV(p, 3, weekProgress), 0) + nextPicksV;
+      return {
+        ...t,
+        assets: nextAssets,
+        playersOnly: nextPlayers,
+        starterV: nextStarterV,
+        totalV: nextTotalV,
+        y3: nextY3,
+      };
+    });
+
+    const simOdds = runMonteCarloOdds(simTeams, seasonWeeks, activeLeague, 500, baselineStarterVByRid);
+    const baseMyOdds = playoffOdds.find((o) => o.rid === me.rid);
+    const nextMyOdds = simOdds.find((o) => o.rid === me.rid);
+    const nextMe = simTeams.find((t) => t.rid === me.rid);
+    const baseOppOdds = playoffOdds.find((o) => o.rid === partner.rid);
+    const nextOppOdds = simOdds.find((o) => o.rid === partner.rid);
+
+    if (!baseMyOdds || !nextMyOdds || !nextMe) return null;
+
+    return {
+      playoffDelta: Math.round((nextMyOdds.playoffPct - baseMyOdds.playoffPct) * 10) / 10,
+      byeDelta: Math.round((nextMyOdds.byePct - baseMyOdds.byePct) * 10) / 10,
+      champDelta: Math.round((nextMyOdds.champPct - baseMyOdds.champPct) * 10) / 10,
+      y3Delta: nextMe.y3 - me.y3,
+      starterDelta: nextMe.starterV - me.starterV,
+      nextPlayoffPct: nextMyOdds.playoffPct,
+      nextByePct: nextMyOdds.byePct,
+      nextChampPct: nextMyOdds.champPct,
+      oppPlayoffDelta:
+        baseOppOdds && nextOppOdds
+          ? Math.round((nextOppOdds.playoffPct - baseOppOdds.playoffPct) * 10) / 10
+          : 0,
+    };
+  }, [simActive, me, partner, activeLeague, sideA, sideB, teams, weekProgress, seasonWeeks, playoffOdds]);
 
   const myPosture = useMemo(
     () => (me ? evaluateTeamPosture(me, teams, playoffOdds, postureOverride) : null),
@@ -153,7 +224,7 @@ export function TradeCalculatorTab() {
         1
       )}y, thinnest at ${partnerWeakest}.`;
 
-      const response = await fetch("/api/ai/pitch", {
+      const response = await fetch("./api/ai/pitch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -163,7 +234,7 @@ export function TradeCalculatorTab() {
           getAssets: sideB.map((a) => `${a.name} (${a.pos}, val ${a.v})`),
           leagueFormat: fmtStr,
           rawDiff: rawB - rawA,
-          studEdge,
+          studEdge: cEdge,
           partnerNeeds: partnerContext,
         }),
       });
@@ -190,7 +261,7 @@ export function TradeCalculatorTab() {
   return (
     <div className="space-y-6">
       {/* Verdict Panel */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div>
             <div className="text-xs text-slate-400 font-medium">
@@ -202,12 +273,27 @@ export function TradeCalculatorTab() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setSimActive((v) => !v)}
+              disabled={!sideA.length && !sideB.length}
+              className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors disabled:opacity-40 ${
+                simActive
+                  ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                  : "bg-[#0B0F17] hover:bg-slate-800 border-white/10 text-slate-200"
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>{simActive ? "Hide Season Impact" : "Simulate Season Impact"}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setSideA([]);
                 setSideB([]);
                 setAiPitch("");
+                setSimActive(false);
               }}
-              className="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs bg-[#0B0F17] hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear</span>
@@ -215,7 +301,7 @@ export function TradeCalculatorTab() {
             <button
               type="button"
               onClick={handleCopyPlainOffer}
-              className="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-800 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs bg-[#0B0F17] hover:bg-slate-800 text-slate-200 px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
               <span>Copy Summary</span>
@@ -224,7 +310,7 @@ export function TradeCalculatorTab() {
               type="button"
               onClick={() => void handleGeneratePitch()}
               disabled={pitchLoading || !sideA.length || !sideB.length}
-              className="inline-flex items-center gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold px-3.5 py-1.5 rounded-lg cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{pitchLoading ? "Writing Pitch..." : "Write AI Pitch"}</span>
@@ -232,42 +318,155 @@ export function TradeCalculatorTab() {
           </div>
         </div>
 
-        <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden flex my-3">
-          <div className="bg-rose-500 transition-all duration-200" style={{ width: `${pctA}%` }} />
-          <div className="bg-emerald-500 transition-all duration-200" style={{ width: `${100 - pctA}%` }} />
+        {/* Raw Value Split Bar */}
+        <div className="space-y-2.5 my-3">
+          <div>
+            <div className="flex justify-between text-[11px] text-slate-400 mb-1 font-mono tabular-nums">
+              <span>Raw Value Split</span>
+              <span>
+                {pctA}% Give · {100 - pctA}% Get
+              </span>
+            </div>
+            <div className="w-full h-2 bg-[#0B0F17] rounded-full overflow-hidden flex">
+              <div className="bg-rose-500 transition-all duration-200" style={{ width: `${pctA}%` }} />
+              <div className="bg-emerald-500 transition-all duration-200" style={{ width: `${100 - pctA}%` }} />
+            </div>
+          </div>
+
+          {/* Normalized Cornerstone Concentration Bar (0–10,000) */}
+          <div>
+            <div className="flex justify-between text-[11px] text-slate-400 mb-1 font-mono tabular-nums">
+              <span>Cornerstone Concentration Index (0–10,000 Stud Scale)</span>
+              <span>
+                {cIdxA.toLocaleString()} Give · {cIdxB.toLocaleString()} Get
+              </span>
+            </div>
+            <div className="w-full h-2 bg-[#0B0F17] rounded-full overflow-hidden flex">
+              <div className="bg-amber-500/80 transition-all duration-200" style={{ width: `${cPctA}%` }} />
+              <div className="bg-sky-400 transition-all duration-200" style={{ width: `${100 - cPctA}%` }} />
+            </div>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-800/80 text-sm">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-white/10 text-sm">
           <div>
             <div className="text-xs text-slate-400">You Give (Raw)</div>
-            <div className="text-lg font-mono font-bold text-rose-400 mt-0.5">{rawA.toLocaleString()}</div>
+            <div className="text-lg font-mono font-bold text-rose-400 tabular-nums mt-0.5">
+              {rawA.toLocaleString()}
+            </div>
           </div>
           <div>
             <div className="text-xs text-slate-400">You Get (Raw)</div>
-            <div className="text-lg font-mono font-bold text-emerald-400 mt-0.5">{rawB.toLocaleString()}</div>
+            <div className="text-lg font-mono font-bold text-emerald-400 tabular-nums mt-0.5">
+              {rawB.toLocaleString()}
+            </div>
           </div>
           <div>
-            <div className="text-xs text-slate-400">Stud-Adjusted Edge</div>
+            <div className="text-xs text-slate-400">Cornerstone Index Edge</div>
             <div
-              className={`text-lg font-mono font-bold mt-0.5 ${
-                studEdge > 150 ? "text-emerald-400" : studEdge < -150 ? "text-rose-400" : "text-white"
+              className={`text-lg font-mono font-bold tabular-nums mt-0.5 ${
+                cEdge > 250 ? "text-emerald-400" : cEdge < -250 ? "text-rose-400" : "text-white"
               }`}
             >
-              {studEdge >= 0 ? "+" : ""}
-              {studEdge.toLocaleString()}
+              {cEdge >= 0 ? "+" : ""}
+              {cEdge.toLocaleString()}
             </div>
           </div>
           <div>
             <div className="text-xs text-slate-400">3-Year Dynasty Delta</div>
-            <div className="text-lg font-mono font-bold text-sky-400 mt-0.5">
+            <div className="text-lg font-mono font-bold text-sky-400 tabular-nums mt-0.5">
               {yr3Edge >= 0 ? "+" : ""}
               {yr3Edge.toLocaleString()}
             </div>
           </div>
         </div>
 
+        {/* 500-Iteration Monte Carlo Season Impact Readout */}
+        {seasonImpact && (
+          <div className="mt-4 pt-4 border-t border-white/10 bg-[#0B0F17] rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <span className="text-xs font-bold text-sky-400">
+                500-Iteration Monte Carlo Trade Impact ({me.name})
+              </span>
+              <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                Optimal Starter Δ: {seasonImpact.starterDelta >= 0 ? "+" : ""}
+                {seasonImpact.starterDelta.toLocaleString()} · {partner?.name} Playoff Δ:{" "}
+                {seasonImpact.oppPlayoffDelta >= 0 ? "+" : ""}
+                {seasonImpact.oppPlayoffDelta.toFixed(1)}%
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+              <div className="bg-[#111827] border border-white/[0.06] rounded-lg p-3">
+                <div className="text-slate-400">Playoff Odds</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {seasonImpact.nextPlayoffPct.toFixed(1)}%{" "}
+                  <span
+                    className={
+                      seasonImpact.playoffDelta > 0
+                        ? "text-emerald-400"
+                        : seasonImpact.playoffDelta < 0
+                        ? "text-rose-400"
+                        : "text-slate-500"
+                    }
+                  >
+                    ({seasonImpact.playoffDelta >= 0 ? "+" : ""}
+                    {seasonImpact.playoffDelta.toFixed(1)}%)
+                  </span>
+                </div>
+              </div>
+              <div className="bg-[#111827] border border-white/[0.06] rounded-lg p-3">
+                <div className="text-slate-400">First-Round Bye</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {seasonImpact.nextByePct.toFixed(1)}%{" "}
+                  <span
+                    className={
+                      seasonImpact.byeDelta > 0
+                        ? "text-emerald-400"
+                        : seasonImpact.byeDelta < 0
+                        ? "text-rose-400"
+                        : "text-slate-500"
+                    }
+                  >
+                    ({seasonImpact.byeDelta >= 0 ? "+" : ""}
+                    {seasonImpact.byeDelta.toFixed(1)}%)
+                  </span>
+                </div>
+              </div>
+              <div className="bg-[#111827] border border-white/[0.06] rounded-lg p-3">
+                <div className="text-slate-400">Championship Odds</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {seasonImpact.nextChampPct.toFixed(1)}%{" "}
+                  <span
+                    className={
+                      seasonImpact.champDelta > 0
+                        ? "text-emerald-400"
+                        : seasonImpact.champDelta < 0
+                        ? "text-rose-400"
+                        : "text-slate-500"
+                    }
+                  >
+                    ({seasonImpact.champDelta >= 0 ? "+" : ""}
+                    {seasonImpact.champDelta.toFixed(1)}%)
+                  </span>
+                </div>
+              </div>
+              <div className="bg-[#111827] border border-white/[0.06] rounded-lg p-3">
+                <div className="text-slate-400">3-Year Roster Value</div>
+                <div
+                  className={`text-base font-bold mt-0.5 ${
+                    seasonImpact.y3Delta >= 0 ? "text-sky-400" : "text-rose-400"
+                  }`}
+                >
+                  {seasonImpact.y3Delta >= 0 ? "+" : ""}
+                  {seasonImpact.y3Delta.toLocaleString()}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {(aiPitch || pitchError) && (
-          <div className="mt-4 pt-4 border-t border-slate-800">
+          <div className="mt-4 pt-4 border-t border-white/10">
             {pitchError ? (
               <div className="text-xs text-rose-400">{pitchError}</div>
             ) : (
@@ -289,7 +488,7 @@ export function TradeCalculatorTab() {
                   value={aiPitch}
                   onChange={(e) => setAiPitch(e.target.value)}
                   rows={3}
-                  className="w-full bg-[#090d16] border border-slate-800 rounded-lg p-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#0B0F17] border border-white/10 rounded-lg p-3 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
                 />
               </div>
             )}
@@ -299,7 +498,7 @@ export function TradeCalculatorTab() {
 
       {/* Dual-Side Asset Builders */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-4 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-semibold text-rose-400 text-sm">
               You Give <span className="text-slate-400 font-normal">· {me.name}</span>
@@ -309,7 +508,7 @@ export function TradeCalculatorTab() {
             <select
               value={selectedPickA}
               onChange={(e) => setPickAId(e.target.value)}
-              className="flex-1 min-w-0 bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-rose-500"
+              className="flex-1 min-w-0 bg-[#0B0F17] border border-white/10 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-rose-500"
             >
               {availA.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -325,19 +524,39 @@ export function TradeCalculatorTab() {
               Add
             </button>
           </div>
-          <div className="divide-y divide-slate-800/80 flex-1">
+          <div className="divide-y divide-white/[0.06] flex-1">
             {sideA.length === 0 ? (
               <div className="text-xs text-slate-500 py-8 text-center">No outgoing assets selected.</div>
             ) : (
               sideA.map((a, idx) => (
-                <div key={a.id} className="py-2.5 flex items-center justify-between text-sm">
+                <div key={a.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
                   <div className="min-w-0">
                     <span className={`font-mono text-xs font-bold mr-2 ${POS_COLOR[a.pos]}`}>{a.pos}</span>
-                    <span className="font-medium text-white">{a.name}</span>
-                    {a.age && <span className="text-xs text-slate-500 ml-2">{Math.floor(a.age)}y</span>}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!a.pick) {
+                          setInspectedPlayer({ sid: a.id, name: a.name });
+                          setCommandPaletteOpen(true);
+                        }
+                      }}
+                      className={`font-medium text-white ${!a.pick ? "hover:text-emerald-300 cursor-pointer" : ""}`}
+                    >
+                      {a.name}
+                    </button>
+                    {a.age && (
+                      <span className="text-xs text-slate-500 ml-2 tabular-nums">{a.age.toFixed(1)}y</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
-                    <span className="font-mono font-semibold text-slate-200">{a.v.toLocaleString()}</span>
+                    {!a.pick && (
+                      <span className="hidden sm:inline-flex">
+                        <ConsensusRangeBar values={a} blended={a.v} compact />
+                      </span>
+                    )}
+                    <span className="font-mono font-semibold text-slate-200 tabular-nums">
+                      {a.v.toLocaleString()}
+                    </span>
                     <button
                       type="button"
                       onClick={() => removeAsset("A", idx)}
@@ -352,7 +571,7 @@ export function TradeCalculatorTab() {
           </div>
         </section>
 
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-4 flex flex-col">
           <div className="flex items-center justify-between gap-2 mb-3">
             <h3 className="font-semibold text-emerald-400 text-sm">You Get</h3>
             <select
@@ -361,7 +580,7 @@ export function TradeCalculatorTab() {
                 setPartnerRid(Number(e.target.value));
                 setSideB([]);
               }}
-              className="bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 max-w-[210px] truncate"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-200 max-w-[210px] truncate"
             >
               {partners.map((p) => (
                 <option key={p.rid} value={p.rid}>
@@ -374,7 +593,7 @@ export function TradeCalculatorTab() {
             <select
               value={selectedPickB}
               onChange={(e) => setPickBId(e.target.value)}
-              className="flex-1 min-w-0 bg-[#090d16] border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+              className="flex-1 min-w-0 bg-[#0B0F17] border border-white/10 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-500"
             >
               {availB.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -390,19 +609,39 @@ export function TradeCalculatorTab() {
               Add
             </button>
           </div>
-          <div className="divide-y divide-slate-800/80 flex-1">
+          <div className="divide-y divide-white/[0.06] flex-1">
             {sideB.length === 0 ? (
               <div className="text-xs text-slate-500 py-8 text-center">No incoming assets selected.</div>
             ) : (
               sideB.map((a, idx) => (
-                <div key={a.id} className="py-2.5 flex items-center justify-between text-sm">
+                <div key={a.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
                   <div className="min-w-0">
                     <span className={`font-mono text-xs font-bold mr-2 ${POS_COLOR[a.pos]}`}>{a.pos}</span>
-                    <span className="font-medium text-white">{a.name}</span>
-                    {a.age && <span className="text-xs text-slate-500 ml-2">{Math.floor(a.age)}y</span>}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!a.pick) {
+                          setInspectedPlayer({ sid: a.id, name: a.name });
+                          setCommandPaletteOpen(true);
+                        }
+                      }}
+                      className={`font-medium text-white ${!a.pick ? "hover:text-emerald-300 cursor-pointer" : ""}`}
+                    >
+                      {a.name}
+                    </button>
+                    {a.age && (
+                      <span className="text-xs text-slate-500 ml-2 tabular-nums">{a.age.toFixed(1)}y</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
-                    <span className="font-mono font-semibold text-slate-200">{a.v.toLocaleString()}</span>
+                    {!a.pick && (
+                      <span className="hidden sm:inline-flex">
+                        <ConsensusRangeBar values={a} blended={a.v} compact />
+                      </span>
+                    )}
+                    <span className="font-mono font-semibold text-slate-200 tabular-nums">
+                      {a.v.toLocaleString()}
+                    </span>
                     <button
                       type="button"
                       onClick={() => removeAsset("B", idx)}
@@ -419,7 +658,7 @@ export function TradeCalculatorTab() {
       </div>
 
       {/* Smart Targets */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         <h3 className="font-semibold text-white text-sm">Smart Trade Targets Across Your League</h3>
         <p className="text-xs text-slate-400 mt-0.5 mb-4">
           Matches your weakest positional room with rivals carrying surplus starter-grade depth.
@@ -428,13 +667,13 @@ export function TradeCalculatorTab() {
           {smartTargets.map((c) => (
             <div
               key={`${c.partnerRid}-${c.target.id}`}
-              className="bg-[#0f172a] border border-slate-800 rounded-lg p-3.5 flex items-center justify-between gap-3"
+              className="bg-[#0B0F17] border border-white/10 rounded-lg p-3.5 flex items-center justify-between gap-3"
             >
               <div className="min-w-0">
                 <div className="text-xs text-emerald-400 font-medium truncate">
                   Need {c.pos} · {c.partnerName}
                 </div>
-                <div className="text-sm font-semibold text-white mt-0.5 truncate">
+                <div className="text-sm font-semibold text-white mt-0.5 truncate tabular-nums">
                   {c.target.name}{" "}
                   <span className="font-mono text-xs text-slate-400 font-normal">
                     {c.target.v.toLocaleString()}

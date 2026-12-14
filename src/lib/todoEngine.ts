@@ -37,7 +37,7 @@ export interface TodoActionItem {
   reasonHash: string;
   ctaLabel?: string;
   ctaTarget?:
-    | { kind: "tab"; tab: "lineup" | "waivers" | "roster" | "finder" }
+    | { kind: "tab"; tab: "lineup" | "waivers" | "roster" }
     | { kind: "trade"; give: TeamAsset[]; get: TeamAsset[]; oppRid: number };
   escalated?: boolean;
   escalationNote?: string;

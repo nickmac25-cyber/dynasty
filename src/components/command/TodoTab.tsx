@@ -208,8 +208,8 @@ export function TodoTab() {
   return (
     <div className="space-y-6">
       {/* Daily Action Plan Header */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
           <div>
             <h2 className="text-lg font-bold text-white">Weekly Things To Do</h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -248,7 +248,7 @@ export function TodoTab() {
                 </span>
               )}
             </div>
-            <div className="inline-flex flex-wrap items-center gap-1 mt-1.5 bg-[#090d16] border border-slate-800 rounded-lg p-1">
+            <div className="inline-flex flex-wrap items-center gap-1 mt-1.5 bg-[#0B0F17] border border-white/10 rounded-lg p-1">
               {POSTURE_OPTIONS.map((opt) => {
                 const active = postureOverride === opt.id;
                 const label =
@@ -301,7 +301,7 @@ export function TodoTab() {
       </section>
 
       {/* Active Priority Checklist */}
-      <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
         {analysis.activeItems.length === 0 ? (
           <div className="py-10 text-center space-y-2">
             <div className="text-base font-semibold text-emerald-400">
@@ -312,7 +312,7 @@ export function TodoTab() {
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-white/[0.06]">
             {analysis.activeItems.map((item, idx) => {
               const showPushback = pushbackKey === item.actionKey || Boolean(item.escalated);
               return (
@@ -354,7 +354,7 @@ export function TodoTab() {
                         <button
                           type="button"
                           onClick={() => handleDismissClick(item)}
-                          className="px-3 py-1.5 rounded-lg bg-[#090d16] hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                          className="px-3 py-1.5 rounded-lg bg-[#0B0F17] hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-white text-xs font-medium cursor-pointer whitespace-nowrap"
                         >
                           I don&apos;t want to do that
                         </button>
@@ -364,7 +364,7 @@ export function TodoTab() {
 
                   {/* Strong Conviction Data-Driven Pushback / Escalation */}
                   {showPushback && (
-                    <div className="bg-[#090d16] border border-amber-500/40 rounded-lg p-4 space-y-2.5">
+                    <div className="bg-[#0B0F17] border border-amber-500/40 rounded-lg p-4 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="text-xs font-bold text-amber-300">
                           {item.escalationNote ||
@@ -403,7 +403,7 @@ export function TodoTab() {
 
       {/* Dismissed / Passed Suggestions */}
       {analysis.dismissedItems.length > 0 && (
-        <section className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+        <section className="bg-[#111827] border border-white/10 rounded-xl p-5">
           <button
             type="button"
             onClick={() => setShowDismissed((v) => !v)}
